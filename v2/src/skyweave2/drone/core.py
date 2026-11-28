@@ -76,6 +76,7 @@ was a heartbeat.
 
 from __future__ import annotations
 
+import logging
 import struct
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -128,6 +129,8 @@ from skyweave2.drone.vehicle_state import (
     parse_frames,
     rc_approve_cmd_id,
 )
+
+log = logging.getLogger(__name__)
 
 DEFAULT_LAW = "pure_pursuit"
 
@@ -334,6 +337,9 @@ class CompanionCore:
         # V-D9, [G2a]: time to contact against the size range. A log only:
         # its counters reach no packet and no record, and nothing steers on it.
         self.tau = TauCheck(config.camera, config.guidance)
+        self.tau_errors = 0
+        """Track packets on which the [G2a] check raised (E2a5-F13). The
+        failure is caught: it changes no output and no record."""
         self._recorder = recorder
         self._last_t: int | None = None
         if recorder is not None:
@@ -449,9 +455,15 @@ class CompanionCore:
         view = self.mission.view()
         for ev in self.guidance.on_track(pkt, t, view, self.vehicle):
             self._guidance_event(ev, out)
-        # [G2a] (V-D9): a log only, after the mission and guidance are done with
-        # the packet. It reads the view guidance read.
-        self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))
+        # [G2a] (V-D9): a log only, on the view guidance read. A log must
+        # never drop the frame's outputs, so a failure in it is caught and
+        # counted (E2a5-F13). Replay catches and counts the same ones ([R3]).
+        try:
+            self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))
+        except Exception:  # noqa: BLE001 - whatever the log raises, the outputs go out
+            self.tau_errors += 1
+            if self.tau_errors == 1:
+                log.exception("the [G2a] time-to-contact check failed; no output changed")
 
     def _input_stamp(self, t_rx: int) -> int:
         if isinstance(t_rx, bool) or not isinstance(t_rx, int) or t_rx < 0:

@@ -818,7 +818,11 @@ def _tau_counters(core: CompanionCore | None) -> dict[str, Any]:
     """[G2a] (V-D9): the size-range cross-check's log and its constants."""
     if core is None:
         return {}
-    return {**core.tau.counters(), "config": core.tau.config.to_obj()}
+    return {
+        **core.tau.counters(),
+        "tau_errors": core.tau_errors,
+        "config": core.tau.config.to_obj(),
+    }
 
 
 def _receiver_counters(ui: CommandReceiver | None) -> dict[str, int]:

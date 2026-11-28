@@ -552,7 +552,10 @@ class TauCheck:
         v_c = v_ned[0] * los[0] + v_ned[1] * los[1] + v_ned[2] * los[2]
         if not v_c >= cfg.tau_vc_min:
             return None
-        rho = r / (v_c * tau)
+        closing = v_c * tau
+        if not (math.isfinite(closing) and closing > 0.0):
+            return None  # the product underflowed: no ratio (E2a5-F13)
+        rho = r / closing
         if not (math.isfinite(rho) and rho > 0.0):
             return None  # no finite range (outside the lens model, V-D11)
         bad = rho > cfg.tau_ratio_max or rho < 1.0 / cfg.tau_ratio_max

@@ -28,7 +28,7 @@ import pytest
 from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 
 from skyweave2.drone.camera import CameraModel
-from skyweave2.drone.core import CompanionCore, CoreConfig
+from skyweave2.drone.core import CompanionCore, CoreConfig, CoreOutput, replay
 from skyweave2.drone.guidance import (
     LAWS,
     Guidance,
@@ -66,6 +66,7 @@ from skyweave2.drone.recording import Recorder, Stream, read_records
 from skyweave2.drone.tracker import Tracker, TrackerConfig
 from skyweave2.drone.types import (
     Attitude,
+    FcRequestKind,
     GuidanceEventKind,
     LandedState,
     VehicleSnapshot,
@@ -1409,8 +1410,9 @@ def _check(
     engaged: int | None = ID,
     v_ned: tuple[float, float, float] | None = (V_CLOSE, 0.0, 0.0),
     cfg: TauConfig = TAU,
+    guidance: GuidanceConfig = CFG,
 ) -> tuple[TauCheck, Any]:
-    check = TauCheck(CAM, CFG, cfg)
+    check = TauCheck(CAM, guidance, cfg)
     trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
     return check, check.on_track(pkt, _view(state, trial, engaged=engaged), v_ned)
 
@@ -1497,12 +1499,44 @@ def test_g2a_cross_check_runs_only_when_both_exist() -> None:
     assert sample is not None  # the unbroken packet is checked
 
 
+def test_g2a_e2a5f13_a_product_that_underflows_is_skipped_not_divided_by() -> None:
+    """[G2a], E2a5-F13: a packet whose v_c * tau is not a finite number above 0
+    has no ratio and is not counted as checked. The one input that reached a
+    division by zero in the first build: a box 5e-324 px wide (the smallest
+    float above 0) that grows at 1 px/s has a tau of 5e-324 s; at a closing
+    speed of 0.5 m/s the product rounds to 0. It takes a w_min_px that small
+    for such a box to count as a size range (the default is 4 px). The check
+    returns no sample and raises nothing."""
+    tiny = 5e-324
+    pkt = _tau_pkt(w=tiny, h=tiny, dw=1.0)
+    assert time_to_contact(pkt, CAM) == tiny and 0.5 * tiny == 0.0
+    check, sample = _check(
+        pkt, v_ned=(0.5, 0.0, 0.0), guidance=dataclasses.replace(CFG, w_min_px=tiny)
+    )
+    assert sample is None and (check.checked, check.mismatch, check.last) == (0, 0, None)
+
+
+class _RaisingCheck(TauCheck):
+    """A check that fails on every packet (E2a5-F13)."""
+
+    def on_track(self, *args: Any) -> Any:
+        raise RuntimeError("injected: the log fails")
+
+
 def _closed_loop_approach(
-    primed_width_m: float, sim_cfg: CameraSimConfig, tau_cfg: TauConfig | None = None
-) -> tuple[CompanionCore, list[str]]:
-    """One standoff trial through the real core (tracker, mission, guidance,
-    the [G2a] check) while the vehicle flies north at a constant 2.5 m/s at a
-    static 1 m balloon. Returns the core and its recording.
+    primed_width_m: float,
+    sim_cfg: CameraSimConfig,
+    tau_cfg: TauConfig | None = None,
+    *,
+    trial_type: TrialType = TrialType.STANDOFF,
+    t_end: int = 8_200,
+    seed: int = 20261128,
+    check_cls: type[TauCheck] = TauCheck,
+) -> tuple[CompanionCore, list[str], list[CoreOutput]]:
+    """One trial through the real core (tracker, mission, guidance, the [G2a]
+    check) while the vehicle flies north at a constant 2.5 m/s at a static
+    1 m balloon. Returns the core, its recording, and every ``CoreOutput``
+    in input order (track packets, mission states, FC requests, setpoints).
 
     The FC is scripted, as in ``_closed_loop_hold``: frames every 20 ms from
     board ms 1000 (ATTITUDE; every 100 ms also HEARTBEAT, EXTENDED_SYS_STATE,
@@ -1514,18 +1548,21 @@ def _closed_loop_approach(
     the start, at the vehicle's height. Frames come from the real synthetic
     camera (60 fps from 3000, delivered 28 ms after capture). The trial is
     primed with ``primed_width_m`` and ``engage_preauthorized``, so the track
-    is engaged as soon as it confirms. The run ends 3 m short of the
-    balloon, at 8200."""
+    is engaged as soon as it confirms. The run ends at ``t_end``: by default
+    3 m short of the balloon, at 8200. A touch trial run to 9200 ends 0.5 m
+    short of it; its box fills 0.4 of the frame 1.3 m out (near 8900), so it
+    commits ([G4]) and flies the first part of the terminal segment. ``check_cls``
+    and ``tau_cfg`` replace the core's [G2a] check; ``seed`` is the camera's
+    noise seed."""
     buf = io.StringIO()
     core = CompanionCore(CoreConfig().with_tracker(1_000), recorder=Recorder(buf), t_start_ms=1_000)
-    if tau_cfg is not None:
-        core.tau = TauCheck(core.config.camera, core.config.guidance, tau_cfg)
+    if tau_cfg is not None or check_cls is not TauCheck:
+        core.tau = check_cls(core.config.camera, core.config.guidance, tau_cfg or TAU)
     trial = PrimeParams(
-        trial_type=TrialType.STANDOFF, target_width_m=primed_width_m, engage_preauthorized=True
+        trial_type=trial_type, target_width_m=primed_width_m, engage_preauthorized=True
     )
     balloon = StaticBalloon(anchor_ned=(16.0, 0.0, -10.0))
-    sim = SyntheticCamera(sim_cfg, seed=20261128, nominal=CAM, t0_ms=3_000)
-    t_end = 8_200
+    sim = SyntheticCamera(sim_cfg, seed=seed, nominal=CAM, t0_ms=3_000)
 
     def north(t: int) -> float:
         return V_CLOSE * max(0, t - 3_000) / 1000.0
@@ -1558,11 +1595,11 @@ def _closed_loop_approach(
             ]
         core.on_mavlink_rx(b"".join(bytes(m.pack(FC)) for m in msgs), t)
 
-    def prime(t: int) -> None:
+    def prime(t: int) -> CoreOutput:
         cmd = CommandPacket(
             cmd_id="ui-prime", token="test-token", command=CommandName.PRIME, params=trial.to_obj()
         )
-        core.on_command(cmd, True, t)
+        return core.on_command(cmd, True, t)
 
     for t in range(1_000, t_end, 10):
         if t % 20 == 0:
@@ -1581,9 +1618,47 @@ def _closed_loop_approach(
             (frame.t_deliver_ms, 3, lambda t, det=frame.packet: core.on_detection(det, t))
         )
         k += 1
+    outputs: list[CoreOutput] = []
     for t, _, action in sorted(events, key=lambda e: (e[0], e[1])):
-        action(t)
-    return core, buf.getvalue().splitlines()
+        result = action(t)
+        if isinstance(result, CoreOutput):
+            outputs.append(result)
+    return core, buf.getvalue().splitlines(), outputs
+
+
+def test_g2a_e2a5f13_a_failing_check_drops_no_output() -> None:
+    """[G2a], [R3], [C10], E2a5-F13: the check is a log and cannot drop an
+    output. A touch trial through the real core, flown to its commit and
+    into the terminal segment, is run twice: as it is, and with a check that
+    raises on every packet (the first build let such an exception out of the
+    core, and the frame's outputs were never returned).
+
+    Every output of every input is the same in both runs: track packets,
+    mission state packets, FC requests, acks and setpoints. So are the two
+    recordings, byte for byte. In the failing run, the frame that commits
+    still returns its track packet, the tone request TOUCH and the mission
+    state with the commit event. The core counted one failure per track
+    packet (tau_errors) and none in the sound run. The failing run's
+    recording replays exactly: a caught failure touches no recorded stream."""
+    touch = {"trial_type": TrialType.TOUCH, "t_end": 9_200}
+    ok_core, ok_lines, ok_out = _closed_loop_approach(1.0, CLEAN, **touch)
+    bad_core, bad_lines, bad_out = _closed_loop_approach(
+        1.0, CLEAN, check_cls=_RaisingCheck, **touch
+    )
+    assert bad_out == ok_out and bad_lines == ok_lines
+    n_tracks = sum(len(o.tracks) for o in ok_out)
+    assert n_tracks > 300 and (ok_core.tau_errors, bad_core.tau_errors) == (0, n_tracks)
+    assert ok_core.tau.checked > 60 and bad_core.tau.checked == 0
+
+    def commits(out: CoreOutput) -> bool:
+        return any(e.name.startswith("commit:") for m in out.mission_states for e in m.events)
+
+    (frame,) = [o for o in bad_out if commits(o)]
+    assert len(frame.tracks) == 1
+    assert [(r.kind, r.value) for r in frame.requests] == [(FcRequestKind.TONE, "TOUCH")]
+    assert bad_core.mission.state is S.TOUCH
+    assert sum(o.setpoint is not None for o in bad_out) > 50
+    assert replay(bad_lines).mismatch() is None
 
 
 @pytest.mark.parametrize(
@@ -1617,8 +1692,8 @@ def test_g2a_cross_check_logs_a_wrong_primed_width_and_not_a_right_one(
     that out. The upper bound under noise is now 1.25. It was set after
     that run: it pins what the code does, it is not a declared tolerance.
     The noise-free bound (1.0) and the mismatch fractions are as declared."""
-    right, _ = _closed_loop_approach(1.0, sim_cfg)
-    wrong, _ = _closed_loop_approach(0.3, sim_cfg)
+    right, _, _ = _closed_loop_approach(1.0, sim_cfg)
+    wrong, _, _ = _closed_loop_approach(0.3, sim_cfg)
     assert right.mission.state in (S.ENGAGED, S.COASTING)
     for core in (right, wrong):
         assert core.tau.checked >= 60
@@ -1640,9 +1715,9 @@ def test_g2a_the_check_is_a_log_and_can_be_made_again_from_the_recording() -> No
     it decided changed. A fresh core fed the first recording's input records
     in file order (mavlink rx, detection, command, tick, ground_hb) arrives
     at the same three numbers as the live core."""
-    live, lines = _closed_loop_approach(1.0, NOISY)
+    live, lines, _ = _closed_loop_approach(1.0, NOISY)
     strict = TauConfig(tau_max_s=8.0, tau_vc_min=0.1, tau_ratio_max=1.0001)
-    other, other_lines = _closed_loop_approach(1.0, NOISY, strict)
+    other, other_lines, _ = _closed_loop_approach(1.0, NOISY, strict)
     assert other.tau.checked > live.tau.checked >= 60
     assert other.tau.mismatch > live.tau.mismatch
     assert other_lines == lines
