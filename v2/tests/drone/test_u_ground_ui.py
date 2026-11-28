@@ -44,6 +44,7 @@ from skyweave2.drone.ground_ui import (
     render_status,
     view_from_recording,
 )
+from skyweave2.drone.mission import MissionView
 from skyweave2.drone.packets import (
     AckPacket,
     AckResult,
@@ -1217,3 +1218,89 @@ def test_k1_vd10_companion_without_fc_attitude_makes_no_tracks_and_says_so(
     records = list(read_records(rec.read_text(encoding="ascii").splitlines()))
     assert sum(1 for r in records if r.stream is Stream.DETECTION) == 3
     assert not any(r.stream is Stream.TRACK for r in records)
+
+
+def test_g2a_vd9_companion_says_when_size_range_and_time_to_contact_disagree(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """[G2a], V-D9: the companion process warns when the mismatch count of the
+    size-range cross-check has grown, at most once per 5 s, with the counts
+    and the mean ratio. The companion's own check (``core.tau``) is given
+    engaged-track packets in ENGAGED directly, with the FC's velocity: 2.5 m/s
+    at a box 200 px wide that grows at 100 px/s (tau 2.0 s, so 5.0 m from
+    tau). Primed W = 1 m agrees (rho 1.0); W = 3 m does not (rho 3.0).
+
+    No warning before a mismatch. One after the first mismatch (1 of 2
+    packets, mean ratio sqrt(3) = 1.73). None for a second mismatch inside
+    5 s. One more after 5 s (2 of 3, mean ratio 3^(2/3) = 2.08)."""
+    closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    closed.bind(("127.0.0.1", 0))
+    fc_port = closed.getsockname()[1]
+    closed.close()  # nothing listens here: the FC link never opens
+    listeners = (_udp(), _udp(), _udp())
+    clock = _Clock(T0)
+    config = CompanionConfig(
+        fc_endpoint=f"tcp:127.0.0.1:{fc_port}",
+        recording=tmp_path / "bench.jsonl",
+        detection_port=0,
+        command_port=0,
+        track_port=listeners[0].getsockname()[1],
+        mission_state_port=listeners[1].getsockname()[1],
+        fc_link_health_port=listeners[2].getsockname()[1],
+        ui_port=0,
+        fc_connect_timeout_s=0.2,
+    )
+    pkt = TrackPacket(
+        t_cap=T0,
+        track_id=7,
+        state=TrackState.CONFIRMED,
+        u=959.5,
+        v_px=599.5,
+        du=0.0,
+        dv=0.0,
+        w=200.0,
+        h=200.0,
+        hits=10,
+        misses=0,
+        age_frames=10,
+        los_n=1.0,
+        los_e=0.0,
+        los_d=0.0,
+        dlos_n=0.0,
+        dlos_e=0.0,
+        dlos_d=0.0,
+        dw=100.0,
+    )
+
+    def engaged(width_m: float) -> MissionView:
+        trial = PrimeParams(target_width_m=width_m)
+        return MissionView(
+            state=MissionState.ENGAGED, trial=trial, engaged_track_id=7, candidate_id=None
+        )
+
+    def warnings() -> list[str]:
+        return [r.getMessage() for r in caplog.records if "time to contact" in r.getMessage()]
+
+    try:
+        with caplog.at_level("WARNING"), Companion(config, UI_TOKEN, clock=clock) as comp:
+            comp.start()
+            tau = comp.core.tau
+            assert tau.on_track(pkt, engaged(1.0), (2.5, 0.0, 0.0)).mismatch is False
+            comp.run_once()
+            assert warnings() == []
+            assert tau.on_track(pkt, engaged(3.0), (2.5, 0.0, 0.0)).mismatch is True
+            comp.run_once()
+            assert len(warnings()) == 1
+            assert "1 of 2" in warnings()[0] and "mean ratio 1.73" in warnings()[0]
+            assert "target_width_m" in warnings()[0]
+            tau.on_track(pkt, engaged(3.0), (2.5, 0.0, 0.0))
+            clock.t += 1_000
+            comp.run_once()
+            assert len(warnings()) == 1
+            clock.t += 4_000
+            comp.run_once()
+            assert len(warnings()) == 2 and "2 of 3" in warnings()[1]
+            assert "mean ratio 2.08" in warnings()[1]
+    finally:
+        for sock in listeners:
+            sock.close()
