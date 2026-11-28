@@ -1268,20 +1268,28 @@ def test_g2a_tau_growth_limit_discriminates() -> None:
 
 
 @pytest.mark.parametrize(
-    ("u", "v", "defined"),
+    ("u", "v", "w", "h", "defined"),
     [
-        (107.5, CY, True),  # left edge at -0.5 + 8
-        (107.49, CY, False),
-        (1811.5, CY, True),  # right edge at 1919.5 - 8
-        (1811.51, CY, False),
-        (CX, 107.5, True),  # top edge at -0.5 + 8
-        (CX, 107.49, False),
-        (CX, 1091.5, True),  # bottom edge at 1199.5 - 8
-        (CX, 1091.51, False),
+        (107.5, CY, 200.0, 200.0, True),  # left edge at -0.5 + 8
+        (107.49, CY, 200.0, 200.0, False),
+        (1811.5, CY, 200.0, 200.0, True),  # right edge at 1919.5 - 8
+        (1811.51, CY, 200.0, 200.0, False),
+        (CX, 107.5, 200.0, 200.0, True),  # top edge at -0.5 + 8
+        (CX, 107.49, 200.0, 200.0, False),
+        (CX, 1091.5, 200.0, 200.0, True),  # bottom edge at 1199.5 - 8
+        (CX, 1091.51, 200.0, 200.0, False),
+        (CX, 57.5, 200.0, 100.0, True),  # a wide box: its top edge is v - h/2 = v - 50
+        (CX, 57.49, 200.0, 100.0, False),
+        (CX, 1141.5, 200.0, 100.0, True),  # and its bottom edge v + 50
+        (CX, 1141.51, 200.0, 100.0, False),
+        (57.5, CY, 100.0, 300.0, True),  # a tall box: its left edge is u - w/2 = u - 50
+        (57.49, CY, 100.0, 300.0, False),
+        (1861.5, CY, 100.0, 300.0, True),  # and its right edge u + 50
+        (1861.51, CY, 100.0, 300.0, False),
     ],
 )
 def test_g2a_tau_clip_margin_discriminates_on_all_four_sides(
-    u: float, v: float, defined: bool
+    u: float, v: float, w: float, h: float, defined: bool
 ) -> None:
     """[G2a], [C2], §9 tau_edge_margin_px (doctrine rule 4): tau is defined
     only while the packet's raw box u +- w/2, v_px +- h/2 lies at least 8 px
@@ -1290,9 +1298,17 @@ def test_g2a_tau_clip_margin_discriminates_on_all_four_sides(
     (defined) and u = 107.49 does not; likewise the right edge at u = 1811.5,
     the top at v = 107.5 and the bottom at v = 1091.5. With the margin set
     to 0 every one of these boxes has a tau, so the constant is what
-    decides."""
+    decides.
+
+    The vertical test uses the height and the horizontal one the width
+    (review, E2a5-F16). A box 200 px wide and 100 px high has its top edge
+    at v - 50: v = 57.5 is exactly 8 px inside, and a test that took the
+    width for the vertical extent would call it clipped by 50 px. A box
+    100 px wide and 300 px high has its left edge at u - 50: u = 57.5 is
+    exactly inside, and a test that took the height would call it clipped.
+    Each box grows at half its width per second, so tau is 2.0 s."""
     assert TAU.tau_edge_margin_px == 8.0
-    pkt = _tau_pkt(u=u, v=v)
+    pkt = _tau_pkt(u=u, v=v, w=w, h=h, dw=w / 2.0)
     assert (time_to_contact(pkt, CAM) is not None) is defined
     assert time_to_contact(pkt, CAM, TauConfig(tau_edge_margin_px=0.0)) == 2.0
 
