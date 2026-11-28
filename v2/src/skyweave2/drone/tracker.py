@@ -1,4 +1,4 @@
-"""Tracker (DRONE_CONTRACTS_D0.md [K1]-[K4], [P2], [P2a]; V-D10, E2a4-D1). PROVISIONAL.
+"""Tracker (DRONE_CONTRACTS_D0.md [K1]-[K4], [P2], [P2a]; V-D10, E2a4-D1, V-D9). PROVISIONAL.
 
 This is a reimplementation of the tracker v0 *spec on record* (brief §2:
 per-axis 2-state KF [pos, vel], constant velocity; IoU association; M-of-N
@@ -96,7 +96,12 @@ Why the shape:
   own motion; the vehicle's rotation is not in them). When the line of sight
   has no image at ``t_cap`` (it lies behind the image plane or outside the
   lens model), ``u`` and ``v_px`` keep their last values and ``du``, ``dv``
-  are 0.
+  are 0. Each packet also carries ``dw`` ([P2c], V-D9): the width filter's
+  rate state in px/s, as it is after this frame (a prediction while
+  coasting). The tracker only publishes it. Time to contact and its limits
+  are the reader's ([G2a], ``guidance.time_to_contact``). A tracker built
+  from a recording made before V-D9 (``publish_dw`` false) sends no ``dw``,
+  so that recording replays to its own track records ([R2], [R3]).
 - [P2] requires ``w, h > 0``; a constant-rate size filter can predict a
   non-positive size while coasting. When a predicted size falls below
   ``min_size_px`` the size is held at that floor and a shrinking size rate is
@@ -138,6 +143,11 @@ def id_base_from_start(start_t_ms: int) -> int:
 
 
 _INT_FIELDS = ("id_base", "m_confirm", "n_confirm", "coast_cap", "attitude_hold_max_ms")
+_BOOL_FIELDS = ("publish_dw",)
+_ABSENT_IS_FALSE = frozenset({"publish_dw"})
+"""[R2] (V-D9, E2a5-F6): a ``meta.config.tracker`` without one of these keys
+was written before the key existed, by a tracker that did not do what the
+key turns on. It reads as false. Every other key is required."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -162,10 +172,15 @@ class TrackerConfig:
     min_size_px: float = 1.0  # E1, [P2] w, h > 0 floor while coasting
     recenter_deg: float = 5.0  # E2a-4, [K1] re-center the tangent plane past this (V-D10)
     attitude_hold_max_ms: int = 30  # E2a4-D1, [K1] oldest held ATTITUDE sample a frame may use
+    publish_dw: bool = True  # V-D9, [P2c] send the width rate; false only for older recordings
 
     def __post_init__(self) -> None:
         for f in fields(self):
             val = getattr(self, f.name)
+            if f.name in _BOOL_FIELDS:
+                if not isinstance(val, bool):
+                    raise ValueError(f"tracker {f.name} must be true or false, got {val!r}")
+                continue
             if f.name in _INT_FIELDS:
                 if isinstance(val, bool) or not isinstance(val, int):
                     raise ValueError(f"tracker {f.name} must be an int, got {val!r}")
@@ -194,22 +209,25 @@ class TrackerConfig:
         out: dict[str, Any] = {}
         for f in fields(self):
             val = getattr(self, f.name)
-            out[f.name] = val if f.name in _INT_FIELDS else float(val)
+            out[f.name] = val if f.name in _INT_FIELDS + _BOOL_FIELDS else float(val)
         return out
 
     @classmethod
     def from_obj(cls, obj: Mapping[str, Any]) -> TrackerConfig:
-        """Inverse of :meth:`to_obj`; every key is required, unknown keys refused.
-        So a recording made before a key existed does not read (E2a4-F11 for
-        ``recenter_deg``, E2a4-F18 for ``attitude_hold_max_ms``)."""
+        """Inverse of :meth:`to_obj`; unknown keys refused, and every key is
+        required but ``publish_dw``. So a recording made before a key existed
+        does not read (E2a4-F11 for ``recenter_deg``, E2a4-F18 for
+        ``attitude_hold_max_ms``). A recording made before V-D9 has no
+        ``publish_dw``; it reads as false, the tracker that made it ([R2],
+        E2a5-F6)."""
         if not isinstance(obj, Mapping):
             raise ValueError("tracker config must be an object")
         names = {f.name for f in fields(cls)}
-        if set(obj) != names:
-            missing = sorted(names - set(obj))
+        if not names - _ABSENT_IS_FALSE <= set(obj) <= names:
+            missing = sorted(names - _ABSENT_IS_FALSE - set(obj))
             unknown = sorted(set(obj) - names)
             raise ValueError(f"tracker config keys: missing {missing}, unknown {unknown}")
-        return cls(**{name: obj[name] for name in names})
+        return cls(**{name: obj.get(name, False) for name in names})
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +464,7 @@ class _Track:
         self.x.r = self.f * _dot(rate, self.e1)
         self.y.r = self.f * _dot(rate, self.e2)
 
-    def packet(self, t_cap: int, rot: Rows3, cam: CameraModel) -> TrackPacket:
+    def packet(self, t_cap: int, rot: Rows3, cam: CameraModel, cfg: TrackerConfig) -> TrackPacket:
         d, rate = self.direction()
         du = dv = 0.0
         p = _to_cam(rot, d)
@@ -482,6 +500,7 @@ class _Track:
             dlos_n=rate[0] + 0.0,
             dlos_e=rate[1] + 0.0,
             dlos_d=rate[2] + 0.0,
+            dw=self.w.r + 0.0 if cfg.publish_dw else None,  # [P2c], V-D9
         )
 
 
@@ -597,10 +616,10 @@ class Tracker:
             else:
                 trk.state = TrackState.COASTING
                 if trk.misses > cfg.coast_cap:
-                    out.append(trk.packet(t_cap, rot, cam))  # [P2a] final packet, then deleted
+                    out.append(trk.packet(t_cap, rot, cam, cfg))  # [P2a] final packet, then deleted
                     continue
             trk.recenter(self._recenter)
-            out.append(trk.packet(t_cap, rot, cam))
+            out.append(trk.packet(t_cap, rot, cam, cfg))
             survivors.append(trk)
 
         cam_x_ned = (rot[0][0], rot[1][0], rot[2][0])
@@ -611,7 +630,7 @@ class Tracker:
             self._spawned += 1
             trk = _Track(cfg.id_base + self._spawned, box, los, cam_x_ned, cam.f_px, cfg)
             survivors.append(trk)
-            out.append(trk.packet(t_cap, rot, cam))
+            out.append(trk.packet(t_cap, rot, cam, cfg))
 
         self._tracks = survivors
         return out
