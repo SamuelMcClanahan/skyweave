@@ -20,6 +20,7 @@ and the mission really produce.
 from __future__ import annotations
 
 import dataclasses
+import io
 import math
 from typing import Any
 
@@ -35,6 +36,8 @@ from skyweave2.drone.guidance import (
     LosObservation,
     PurePursuit,
     RangeSource,
+    TauCheck,
+    TauConfig,
     derotate,
     make_law,
     make_observation,
@@ -42,7 +45,10 @@ from skyweave2.drone.guidance import (
     size_range,
     standoff_distance,
     standoff_offset,
+    time_to_contact,
 )
+from skyweave2.drone.harness.camera_sim import CameraSimConfig, Frame, Pose, SyntheticCamera
+from skyweave2.drone.harness.targets import StaticBalloon
 from skyweave2.drone.mission import MissionView
 from skyweave2.drone.packets import (
     Box,
@@ -56,6 +62,8 @@ from skyweave2.drone.packets import (
     TrialType,
     canonical_json,
 )
+from skyweave2.drone.recording import Recorder, Stream, read_records
+from skyweave2.drone.tracker import Tracker, TrackerConfig
 from skyweave2.drone.types import (
     Attitude,
     GuidanceEventKind,
@@ -64,6 +72,7 @@ from skyweave2.drone.types import (
     VelocityCommand,
 )
 from skyweave2.drone.vehicle_state import LinkConfig, VehicleState, parse_frames
+from tests.drone.fc_attitude import FcAttitude
 
 S = MissionState
 DEG = math.pi / 180.0
@@ -1173,3 +1182,471 @@ def test_g1_camera_model_conventions() -> None:
         CAM.project_cam((0.0, 0.0, -1.0))
     with pytest.raises(ValueError):
         CameraModel(width=640, height=360)
+
+
+# ---------------------------------------------------------------------------
+# [G2a] time to contact and the size-range cross-check (V-D9, E2a-5)
+# ---------------------------------------------------------------------------
+
+TAU = TauConfig()  # §9: tau_max_s 4.0, tau_edge_margin_px 8, tau_vc_min 0.5, tau_ratio_max 2.0
+V_CLOSE = 2.5  # m/s, the §9 touch-trial v_max: the known closing speed of the approaches below
+CLEAN = CameraSimConfig()
+NOISY = CameraSimConfig(center_sigma_px=1.0, size_sigma_frac=0.03, dropout_p=0.02)
+"""The harness's Provisional detector noise (``PROVISIONAL_NOISE``) without
+its mount error: 1 px center jitter, 3 % size jitter, 2 % misses."""
+
+
+def _tau_pkt(
+    *,
+    u: float = CX,
+    v: float = CY,
+    w: float = 200.0,
+    h: float = 200.0,
+    dw: float | None = 100.0,
+    state: TrackState = TrackState.CONFIRMED,
+    los: tuple[float, float, float] | None = (1.0, 0.0, 0.0),
+    tid: int = ID,
+) -> TrackPacket:
+    """A confirmed track packet as the companion's tracker sends it: a box at
+    the image center, dead ahead of a level vehicle that faces north."""
+    kw: dict[str, Any] = {}
+    if los is not None:
+        kw = dict(zip(("los_n", "los_e", "los_d"), los, strict=True))
+        kw.update(dlos_n=0.0, dlos_e=0.0, dlos_d=0.0)
+    hit = state is not TrackState.COASTING
+    return TrackPacket(
+        t_cap=1000,
+        track_id=tid,
+        state=state,
+        u=u,
+        v_px=v,
+        du=0.0,
+        dv=0.0,
+        w=w,
+        h=h,
+        hits=10 if hit else 0,
+        misses=0 if hit else 1,
+        age_frames=11,
+        dw=dw,
+        **kw,
+    )
+
+
+def test_g2a_tau_is_w_over_dw_and_absent_when_undefined() -> None:
+    """[G2a], [P2c], V-D9: tau = w / dw seconds from one packet; when it is
+    not defined the value is absent (None), never a number.
+
+    Hand: w = 200 px, dw = 100 px/s gives 2.0 s. The same at w = 30 px,
+    dw = 15 px/s: tau needs no f and no W. Undefined: a packet without dw (made
+    before V-D9); a box that does not grow (dw = 0) or shrinks (dw = -100); a
+    coasting packet (its w and dw are predictions); a tentative one."""
+    assert time_to_contact(_tau_pkt(), CAM) == 2.0
+    assert time_to_contact(_tau_pkt(w=30.0, h=30.0, dw=15.0), CAM) == 2.0
+    assert time_to_contact(_tau_pkt(dw=None), CAM) is None
+    assert time_to_contact(_tau_pkt(dw=0.0), CAM) is None
+    assert time_to_contact(_tau_pkt(dw=-100.0), CAM) is None
+    assert time_to_contact(_tau_pkt(state=TrackState.COASTING), CAM) is None
+    assert time_to_contact(_tau_pkt(state=TrackState.TENTATIVE), CAM) is None
+
+
+def test_g2a_tau_growth_limit_discriminates() -> None:
+    """[G2a], §9 tau_max_s (doctrine rule 4): the box grows fast enough while
+    w / dw <= tau_max_s = 4.0 s. Hand: w = 200 px. dw = 50 px/s is exactly
+    4.0 s, defined. dw = 49.99 px/s is 4.0008 s, undefined. With the limit
+    moved to 5 s the second packet has a tau, so the constant is what
+    decides. A rate too small to divide by is undefined too."""
+    assert TAU.tau_max_s == 4.0
+    assert time_to_contact(_tau_pkt(dw=50.0), CAM) == 4.0
+    assert time_to_contact(_tau_pkt(dw=49.99), CAM) is None
+    wider = TauConfig(tau_max_s=5.0)
+    assert time_to_contact(_tau_pkt(dw=49.99), CAM, wider) == pytest.approx(4.0008, abs=1e-4)
+    assert time_to_contact(_tau_pkt(dw=1e-300), CAM) is None
+
+
+@pytest.mark.parametrize(
+    ("u", "v", "defined"),
+    [
+        (107.5, CY, True),  # left edge at -0.5 + 8
+        (107.49, CY, False),
+        (1811.5, CY, True),  # right edge at 1919.5 - 8
+        (1811.51, CY, False),
+        (CX, 107.5, True),  # top edge at -0.5 + 8
+        (CX, 107.49, False),
+        (CX, 1091.5, True),  # bottom edge at 1199.5 - 8
+        (CX, 1091.51, False),
+    ],
+)
+def test_g2a_tau_clip_margin_discriminates_on_all_four_sides(
+    u: float, v: float, defined: bool
+) -> None:
+    """[G2a], [C2], §9 tau_edge_margin_px (doctrine rule 4): tau is defined
+    only while the packet's raw box u +- w/2, v_px +- h/2 lies at least 8 px
+    inside the frame [-0.5, 1919.5] x [-0.5, 1199.5]. Hand: a 200 x 200 px
+    box. Its left edge is u - 100, so u = 107.5 puts it exactly 8 px inside
+    (defined) and u = 107.49 does not; likewise the right edge at u = 1811.5,
+    the top at v = 107.5 and the bottom at v = 1091.5. With the margin set
+    to 0 every one of these boxes has a tau, so the constant is what
+    decides."""
+    assert TAU.tau_edge_margin_px == 8.0
+    pkt = _tau_pkt(u=u, v=v)
+    assert (time_to_contact(pkt, CAM) is not None) is defined
+    assert time_to_contact(pkt, CAM, TauConfig(tau_edge_margin_px=0.0)) == 2.0
+
+
+def _approach(
+    balloon: StaticBalloon,
+    *,
+    start_n: float,
+    v_n: float = V_CLOSE,
+    seconds: float,
+    sim_cfg: CameraSimConfig = CLEAN,
+    t0: int = 1_000,
+) -> list[tuple[Frame, list[TrackPacket]]]:
+    """A level vehicle at 10 m height flies north from ``start_n`` at a
+    constant ``v_n`` m/s (the known closing speed). Frames from the real
+    synthetic camera at 60 fps go through the real tracker (the E1 camera,
+    attitude from real ATTITUDE frames). Returns each frame with its track
+    packets."""
+    sim = SyntheticCamera(sim_cfg, seed=20261128, nominal=CAM, t0_ms=t0)
+    trk = Tracker(TrackerConfig(id_base=0), CAM, FcAttitude())
+    out = []
+    k = 0
+    while sim.capture_time(k) < t0 + round(seconds * 1000):
+        north = start_n + v_n * (sim.capture_time(k) - t0) / 1000.0
+        frame = sim.capture(k, Pose(pos_ned=(north, 0.0, -10.0)), [balloon])
+        out.append((frame, trk.update(frame.packet)))
+        k += 1
+    return out
+
+
+@pytest.mark.parametrize("width_m", [1.0, 0.3], ids=["W1.0", "W0.3"])
+def test_g2a_gate_synthetic_approach_gives_tau_within_the_declared_tolerance(
+    width_m: float,
+) -> None:
+    """[G2a], [K1], [P2c], V-D9: the E2a-5 gate. A synthetic approach at a
+    known closing speed gives tau within a tolerance declared before the
+    fixture first ran (contract §11.6, finding E2a5-F5, commit ef18d60).
+
+    Fixture: the E1 camera (c3_forward, f = 1000 px). A level vehicle flies
+    north at a constant 2.5 m/s (the §9 v_max) straight at a static balloon
+    at its own height, from 12 m away. Noise-free boxes from the synthetic
+    camera at 60 fps, through the real tracker. Truth is the camera's own:
+    tau_true = the frame's true camera depth / 2.5 m/s.
+
+    Declared tolerance: on every packet with tau_true between 1.0 s and
+    3.5 s, tau is defined and 0 <= tau - tau_true <= 0.5 s. It holds for a
+    1.0 m and for a 0.3 m balloon: tau needs no W. The sign is part of the
+    declaration: the constant-rate width filter lags a width that grows
+    faster and faster, so tau reads late, never early (hand estimate 0.25
+    to 0.35 s, made before any run).
+
+    Discrimination: a rate in px per frame, a tau in ms, or a factor of 2
+    in either is outside 0.5 s over this window; so is a tau made from the
+    height rate of a box whose height does not change."""
+    balloon = StaticBalloon(anchor_ned=(12.0, 0.0, -10.0), width_m=width_m, height_m=width_m)
+    frames = _approach(balloon, start_n=0.0, seconds=3.9)
+    n = 0
+    for frame, pkts in frames:
+        depth = frame.truth.get("balloon").depth_m
+        assert depth is not None and len(pkts) == 1
+        tau_true = depth / V_CLOSE
+        if not 1.0 <= tau_true <= 3.5:
+            continue
+        tau = time_to_contact(pkts[0], CAM)
+        assert tau is not None, tau_true
+        assert 0.0 <= tau - tau_true <= 0.5, (tau_true, tau)
+        n += 1
+    assert n >= 145  # 2.5 s of frames at 60 fps
+
+
+def test_g2a_tau_is_absent_once_the_box_is_clipped_at_the_frame_edge() -> None:
+    """[G2a], [C2], V-D9: tau is not defined once the box clips the frame
+    edge. The gate approach, with the balloon 3 m east of the flight line:
+    its box moves right as the vehicle closes and reaches the right edge of
+    the frame about 3.6 m short of it. The synthetic camera clips the box
+    there (its right edge is then at 1919.5, the camera's own output). On
+    every such frame the packet has no tau. Before the clip, tau was defined
+    on more than a second of frames, so the clip is what removes it."""
+    balloon = StaticBalloon(anchor_ned=(12.0, 3.0, -10.0))
+    frames = _approach(balloon, start_n=0.0, seconds=4.0)
+    clipped = [
+        pkts[0]
+        for frame, pkts in frames
+        if frame.packet.boxes and frame.packet.boxes[0].x + frame.packet.boxes[0].w >= 1919.5 - 1e-6
+    ]
+    first_clip = clipped[0].t_cap
+    before = [pkts[0] for _, pkts in frames if pkts and pkts[0].t_cap < first_clip]
+    assert len(clipped) >= 20
+    assert all(time_to_contact(p, CAM) is None for p in clipped)
+    assert sum(time_to_contact(p, CAM) is not None for p in before) >= 60
+
+
+@pytest.mark.parametrize("v_n", [0.0, -V_CLOSE], ids=["hover", "receding"])
+def test_g2a_tau_is_absent_while_the_box_does_not_grow(v_n: float) -> None:
+    """[G2a], V-D9: tau is valid only while closing. The gate fixture with
+    the vehicle hovering 6 m from the balloon, and flying away from it at
+    2.5 m/s: no packet has a tau. The packets carry dw, and it is 0 when
+    hovering and negative when receding, so the growth rule is what decides."""
+    balloon = StaticBalloon(anchor_ned=(6.0, 0.0, -10.0))
+    pkts = [p for _, out in _approach(balloon, start_n=0.0, v_n=v_n, seconds=2.0) for p in out]
+    assert len(pkts) == 120 and all(p.dw is not None for p in pkts)
+    assert all(time_to_contact(p, CAM) is None for p in pkts)
+    settled = pkts[30:]
+    if v_n == 0.0:
+        assert all(p.dw == 0.0 for p in settled)
+    else:
+        assert all(p.dw < 0.0 for p in settled)
+
+
+def _check(
+    pkt: TrackPacket,
+    *,
+    width_m: float = 1.0,
+    state: MissionState = S.ENGAGED,
+    engaged: int | None = ID,
+    v_ned: tuple[float, float, float] | None = (V_CLOSE, 0.0, 0.0),
+    cfg: TauConfig = TAU,
+) -> tuple[TauCheck, Any]:
+    check = TauCheck(CAM, CFG, cfg)
+    trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
+    return check, check.on_track(pkt, _view(state, trial, engaged=engaged), v_ned)
+
+
+def test_g2a_cross_check_ratio_and_mismatch_band() -> None:
+    """[G2a], [G2], §9 tau_ratio_max (doctrine rule 4), V-D9: the size range
+    against time to contact, with the vehicle's own closing speed.
+
+    Hand (f = 1000 px, box centered, level vehicle facing north at 2.5 m/s
+    north): w = 200 px, dw = 100 px/s gives tau = 2.0 s and v_c = 2.5 m/s,
+    so the range from tau is 5.0 m. Primed W = 1 m: [G2] r = 1000 * 1 / 200
+    = 5.0 m, rho = 1.0, checked, no mismatch. rho is the factor by which
+    the primed W is wrong: W = 2 m gives rho = 2.0, exactly on the band and
+    not a mismatch; W = 2.01 m is one. W = 0.5 m gives 0.5, not a mismatch;
+    W = 0.49 m is one. With tau_ratio_max 3 the 2.01 m packet is no
+    mismatch, so the constant is what decides. The counters and the
+    geometric mean follow: rho 1 and 4 give a mean of 2."""
+    assert TAU.tau_ratio_max == 2.0
+    check, sample = _check(_tau_pkt())
+    assert sample is not None and check.last is sample
+    assert (sample.tau_s, sample.v_close) == (2.0, 2.5)
+    assert sample.r_m == pytest.approx(5.0, abs=TOL) and sample.rho == pytest.approx(1.0, abs=TOL)
+    assert (check.checked, check.mismatch, sample.mismatch) == (1, 0, False)
+    for width_m, rho, bad in ((2.0, 2.0, False), (2.01, 2.01, True), (0.5, 0.5, False)):
+        check, sample = _check(_tau_pkt(), width_m=width_m)
+        assert sample.rho == pytest.approx(rho, abs=TOL)
+        assert (check.checked, check.mismatch, sample.mismatch) == (1, int(bad), bad)
+    check, sample = _check(_tau_pkt(), width_m=0.49)
+    assert (check.mismatch, sample.mismatch) == (1, True)
+    check, sample = _check(_tau_pkt(), width_m=2.01, cfg=TauConfig(tau_ratio_max=3.0))
+    assert (check.checked, check.mismatch) == (1, 0)
+
+    check = TauCheck(CAM, CFG)
+    assert check.ratio_gmean is None
+    for width_m in (1.0, 4.0):
+        trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
+        check.on_track(_tau_pkt(), _view(S.ENGAGED, trial, engaged=ID), (V_CLOSE, 0.0, 0.0))
+    assert check.counters() == {
+        "tau_checked": 2,
+        "tau_mismatch": 1,
+        "tau_ratio_gmean": pytest.approx(2.0, abs=TOL),
+    }
+
+
+def test_g2a_cross_check_runs_only_when_both_exist() -> None:
+    """[G2a], [G2], [G9], §9 tau_vc_min (doctrine rule 4), V-D9: a packet is
+    checked only when it is an engaged-track packet in ENGAGED, its tau is
+    defined, its range comes from the size, it carries a line of sight, the
+    FC velocity is known, and the vehicle closes at tau_vc_min (0.5 m/s) or
+    more. Each case below breaks one condition of the checked packet of the
+    test above; none is counted.
+
+    The closing speed is the vehicle's velocity along the line of sight:
+    0.5 m/s north toward a target to the north is checked, 0.49 m/s is not,
+    and 2.5 m/s east (across the line of sight) is not. With tau_vc_min at
+    0.4 the 0.49 m/s packet is checked."""
+    assert TAU.tau_vc_min == 0.5
+    skipped = [
+        _check(_tau_pkt(), state=S.COASTING),
+        _check(_tau_pkt(), state=S.ACQUIRING),
+        _check(_tau_pkt(), state=S.TOUCH),
+        _check(_tau_pkt(), engaged=ID + 1),
+        _check(_tau_pkt(), engaged=None),
+        _check(_tau_pkt(dw=None)),  # no tau: a packet made before V-D9
+        _check(_tau_pkt(dw=-100.0)),  # no tau: the box shrinks
+        _check(_tau_pkt(w=3.0, h=3.0, dw=1.5)),  # tau 2.0 s, but w < w_min_px: range assumed
+        _check(_tau_pkt(los=None)),
+        _check(_tau_pkt(), v_ned=None),
+        _check(_tau_pkt(), v_ned=(0.49, 0.0, 0.0)),
+        _check(_tau_pkt(), v_ned=(0.0, 2.5, 0.0)),
+        _check(_tau_pkt(), v_ned=(-2.5, 0.0, 0.0)),
+    ]
+    for check, sample in skipped:
+        assert sample is None and check.counters()["tau_checked"] == 0 and check.last is None
+    check, sample = _check(_tau_pkt(), v_ned=(0.5, 0.0, 0.0))
+    assert sample is not None and sample.v_close == 0.5 and check.checked == 1
+    check, sample = _check(_tau_pkt(), v_ned=(0.49, 0.0, 0.0), cfg=TauConfig(tau_vc_min=0.4))
+    assert sample is not None and check.checked == 1
+    check, sample = _check(_tau_pkt(), state=S.ENGAGED)
+    assert sample is not None  # the unbroken packet is checked
+
+
+def _closed_loop_approach(
+    primed_width_m: float, sim_cfg: CameraSimConfig, tau_cfg: TauConfig | None = None
+) -> tuple[CompanionCore, list[str]]:
+    """One standoff trial through the real core (tracker, mission, guidance,
+    the [G2a] check) while the vehicle flies north at a constant 2.5 m/s at a
+    static 1 m balloon. Returns the core and its recording.
+
+    The FC is scripted, as in ``_closed_loop_hold``: frames every 20 ms from
+    board ms 1000 (ATTITUDE; every 100 ms also HEARTBEAT, EXTENDED_SYS_STATE,
+    GLOBAL_POSITION_INT and LOCAL_POSITION_NED), a UI poll every 1000 ms, a
+    tick every 50 ms. The switch goes to GUIDED at 2000; the vehicle is in
+    the air at 10 m as soon as the mission has left PRIMED. From 3000 it
+    moves north at 2.5 m/s whatever the setpoints say, and its
+    LOCAL_POSITION_NED reports that velocity. The balloon is 16 m north of
+    the start, at the vehicle's height. Frames come from the real synthetic
+    camera (60 fps from 3000, delivered 28 ms after capture). The trial is
+    primed with ``primed_width_m`` and ``engage_preauthorized``, so the track
+    is engaged as soon as it confirms. The run ends 3 m short of the
+    balloon, at 8200."""
+    buf = io.StringIO()
+    core = CompanionCore(CoreConfig().with_tracker(1_000), recorder=Recorder(buf), t_start_ms=1_000)
+    if tau_cfg is not None:
+        core.tau = TauCheck(core.config.camera, core.config.guidance, tau_cfg)
+    trial = PrimeParams(
+        trial_type=TrialType.STANDOFF, target_width_m=primed_width_m, engage_preauthorized=True
+    )
+    balloon = StaticBalloon(anchor_ned=(16.0, 0.0, -10.0))
+    sim = SyntheticCamera(sim_cfg, seed=20261128, nominal=CAM, t0_ms=3_000)
+    t_end = 8_200
+
+    def north(t: int) -> float:
+        return V_CLOSE * max(0, t - 3_000) / 1000.0
+
+    events: list[tuple[int, int, Any]] = []  # (stamp, order at that stamp, action)
+
+    def fc_frames(t: int) -> None:
+        flying = core.mission.state not in (None, S.PRIMED)
+        msgs = [FC.attitude_encode(t + FC_BOOT_MS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
+        if t % 100 == 0:
+            base = mavlink2.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+            if flying:
+                base |= mavlink2.MAV_MODE_FLAG_SAFETY_ARMED
+            landed = LandedState.IN_AIR if flying else LandedState.ON_GROUND
+            rel_alt_mm = 10_000 if flying else 0
+            vx = V_CLOSE if t >= 3_000 else 0.0
+            msgs += [
+                FC.heartbeat_encode(
+                    mavlink2.MAV_TYPE_QUADROTOR,
+                    mavlink2.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                    base,
+                    4 if t >= 2_000 else 0,  # GUIDED, STABILIZE
+                    mavlink2.MAV_STATE_ACTIVE,
+                ),
+                FC.extended_sys_state_encode(0, int(landed)),
+                FC.global_position_int_encode(
+                    t + FC_BOOT_MS, 0, 0, rel_alt_mm, rel_alt_mm, 0, 0, 0, 0
+                ),
+                FC.local_position_ned_encode(t + FC_BOOT_MS, north(t), 0.0, -10.0, vx, 0.0, 0.0),
+            ]
+        core.on_mavlink_rx(b"".join(bytes(m.pack(FC)) for m in msgs), t)
+
+    def prime(t: int) -> None:
+        cmd = CommandPacket(
+            cmd_id="ui-prime", token="test-token", command=CommandName.PRIME, params=trial.to_obj()
+        )
+        core.on_command(cmd, True, t)
+
+    for t in range(1_000, t_end, 10):
+        if t % 20 == 0:
+            events.append((t, 0, fc_frames))
+        if t % 1_000 == 0:
+            events.append((t, 1, core.on_ground_heartbeat))
+        if t == 1_300:
+            events.append((t, 2, prime))
+        if t % 50 == 0:
+            events.append((t, 4, core.on_tick))
+    k = 0
+    while sim.capture_time(k) < t_end - 100:
+        t_cap = sim.capture_time(k)
+        frame = sim.capture(k, Pose(pos_ned=(north(t_cap), 0.0, -10.0)), [balloon])
+        events.append(
+            (frame.t_deliver_ms, 3, lambda t, det=frame.packet: core.on_detection(det, t))
+        )
+        k += 1
+    for t, _, action in sorted(events, key=lambda e: (e[0], e[1])):
+        action(t)
+    return core, buf.getvalue().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("sim_cfg", "right_max", "wrong_min"),
+    [(CLEAN, 0.0, 1.0), (NOISY, 0.10, 0.90)],
+    ids=["clean", "detector_noise"],
+)
+def test_g2a_cross_check_logs_a_wrong_primed_width_and_not_a_right_one(
+    sim_cfg: CameraSimConfig, right_max: float, wrong_min: float
+) -> None:
+    """[G2a], [G2], [K1], V-D9: a mismatch means the primed W is wrong. One
+    approach at 2.5 m/s at a static 1 m balloon through the real core
+    (``_closed_loop_approach``), primed with the right width (1.0 m) and
+    with a wrong one (0.3 m, the P4 paper plane's).
+
+    Declared before the first run (with the test, from the hand estimates of
+    E2a5-F3 to E2a5-F5): with noise-free boxes the right width gives no
+    mismatch at all and the wrong one a mismatch on every checked packet.
+    With the harness's Provisional detector noise (1 px, 3 % size, 2 %
+    misses) the right width gives a mismatch on at most 10 % of the checked
+    packets and the wrong one on at least 90 %. In all four runs more than a
+    second of packets is checked. The geometric mean of rho is between 0.75
+    and 1.0 for the right width (tau reads late, so the range from tau reads
+    long) and under 0.3 for the wrong one (0.3 times that)."""
+    right, _ = _closed_loop_approach(1.0, sim_cfg)
+    wrong, _ = _closed_loop_approach(0.3, sim_cfg)
+    assert right.mission.state in (S.ENGAGED, S.COASTING)
+    for core in (right, wrong):
+        assert core.tau.checked >= 60
+    assert right.tau.mismatch <= right_max * right.tau.checked
+    assert wrong.tau.mismatch >= wrong_min * wrong.tau.checked
+    assert 0.75 <= right.tau.ratio_gmean <= 1.0
+    assert wrong.tau.ratio_gmean < 0.3
+    assert wrong.tau.ratio_gmean == pytest.approx(0.3 * right.tau.ratio_gmean, rel=0.05)
+
+
+def test_g2a_the_check_is_a_log_and_can_be_made_again_from_the_recording() -> None:
+    """[G2a], [R2], [R3], V-D9: the check is a log. It reads the packets; no
+    output and no record depends on it; and it reads only what a recording
+    carries.
+
+    The noisy approach above is run twice: with the §9 constants, and with
+    constants that count every checked packet as a mismatch and check more
+    of them. The counters differ. The two recordings are identical, byte for
+    byte: nothing the core records (track, mission_state, ack) and nothing
+    it decided changed. A fresh core fed the first recording's input records
+    in file order (mavlink rx, detection, command, tick, ground_hb) arrives
+    at the same three numbers as the live core."""
+    live, lines = _closed_loop_approach(1.0, NOISY)
+    strict = TauConfig(tau_max_s=8.0, tau_vc_min=0.1, tau_ratio_max=1.0001)
+    other, other_lines = _closed_loop_approach(1.0, NOISY, strict)
+    assert other.tau.checked > live.tau.checked >= 60
+    assert other.tau.mismatch > live.tau.mismatch
+    assert other_lines == lines
+
+    records = list(read_records(lines))
+    again = CompanionCore(CoreConfig.from_obj(records[0].config))
+    for r in records[1:]:
+        if r.stream is Stream.MAVLINK and r.direction == "rx":
+            assert r.raw is not None
+            again.on_mavlink_rx(r.raw, r.t_rx)
+        elif r.stream is Stream.DETECTION:
+            assert isinstance(r.packet, DetectionPacket)
+            again.on_detection(r.packet, r.t_rx)
+        elif r.stream is Stream.COMMAND:
+            assert isinstance(r.packet, CommandPacket) and r.auth_ok is not None
+            again.on_command(r.packet, r.auth_ok, r.t_rx)
+        elif r.stream is Stream.TICK:
+            again.on_tick(r.t_rx)
+        elif r.stream is Stream.GROUND_HB:
+            again.on_ground_heartbeat(r.t_rx)
+    assert again.tau.counters() == live.tau.counters()
+    assert live.tau.counters()["tau_checked"] >= 60
