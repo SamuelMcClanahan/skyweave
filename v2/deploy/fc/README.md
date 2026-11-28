@@ -667,9 +667,11 @@ Results on 2026-11-28, after the companion-loss lines (B-D5, section 11):
 - `meta`, stable-4.7.0 (the same file hash): 130 names found, 0 failed. 56
   values checked against a range, 51 against a value list, 15 against a bit
   list, 8 by name only. The same check against stable-4.7.1: 0 failed.
-- `sitl`: not run again for the 130-parameter file. The five companion-loss
-  lines were in the defaults file of every SITL run of section 11.2, and
-  SITL acted on them; the read-back of the whole file is still to do.
+- `sitl`, pinned ArduCopter 4.7.0, on a Linux x86-64 machine: 128
+  parameters read back equal, 0 differ. The same 2 are not in SITL:
+  `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`. The five companion-loss lines read
+  back as the file has them. SITL sent its whole table (1375 parameters).
+  Contract B-F48.
 
 What these checks do not prove: that a value is right for this vehicle.
 SITL accepts a value that is out of range, and the metadata file lists some
@@ -774,36 +776,51 @@ itself runs (section 10). The radio was SITL's RC input port (sticks, and
 the mode switch on channel 6). The "stand-in" is a MAVLink client on SERIAL1
 that sends the same heartbeat as fc_link, from system 1, component 191. The
 scratch script is not in the repo; `test_f_companion_loss.py` keeps the
-GUIDED case as a SITL test, with fc_link's own heartbeat. Times are from the
-last heartbeat that was sent.
+GUIDED case as a SITL test, with fc_link's own heartbeat. That test passes
+on the pinned SITL: 3 runs in a row, about 62 s each (contract B-F47). Times
+are from the last heartbeat that was sent.
 
 | Case | Runs | Result |
 | --- | --- | --- |
 | GUIDED hover at 10 m, the stand-in stops (heartbeat and 10 Hz setpoints) | 5 | RTL after 3.0 to 3.1 s, armed, `GCS Failsafe`. One run continued to the end: landed and disarmed in RTL |
-| The same with the real `companiond --real-fc` on SERIAL1, killed with SIGKILL | 2 | RTL 3.2 and 3.3 s after its last heartbeat. Its heartbeat period was 0.98 to 1.03 s |
+| The same with the real `companiond --real-fc` on SERIAL1, killed with SIGKILL | 4 | RTL 3.2 to 3.3 s after its last heartbeat (3.2, 3.3, 3.3 and 3.2 s). Its heartbeat period was 0.98 to 1.03 s |
 | The same (stand-in) with a ground station heartbeat (system 255) at 1 Hz on SERIAL0 | 2 | The same: RTL after 3.0 and 3.3 s. The ground station does not hold the failsafe off |
-| Control: `MAV_GCS_SYSID` not set (255), ground station connected, the stand-in stops | 1 | No failsafe, GUIDED for 12 s. RTL only after the ground station also stopped. So the line `MAV_GCS_SYSID` 1 is necessary |
-| The heartbeat comes back 12 s after the failsafe (stand-in 2 runs, a second `companiond` start 1 run) | 3 | `GCS Failsafe Cleared`. The FC stayed in RTL |
-| The real `companiond` killed and started again at once | 1 | Its next heartbeat came 2.0 s after the last one. No failsafe. The vehicle stayed in GUIDED (point 1 of 11.5) |
+| Control: `MAV_GCS_SYSID` not set (255), ground station connected, the stand-in stops | 2 | No failsafe, GUIDED for 12 s. RTL only after the ground station also stopped (second run: 3.1 s after its last heartbeat). So the line `MAV_GCS_SYSID` 1 is necessary |
+| The heartbeat comes back 12 s after the failsafe (stand-in 2 runs, a second `companiond` start 2 runs) | 4 | `GCS Failsafe Cleared`. The FC stayed in RTL. In the second `companiond` run the message came 0.2 s after the first heartbeat of the new process |
+| The real `companiond` killed and started again at once | 2 | Its next heartbeat came 2.0 s (first run) and 1.0 s (second run) after the last one. No failsafe. The vehicle stayed in GUIDED (point 1 of 11.5). The gap is not a constant: see below the table |
 | ALT_HOLD hover at 5 m flown with the sticks, the stand-in stops, `FS_OPTIONS` 16 | 4 | `GCS Failsafe - Continuing Pilot Control` after 3.0 to 3.3 s. No mode change |
 | The same with `FS_OPTIONS` 0 | 2 | RTL after 3.0 and 3.3 s. The FC takes the vehicle from the pilot. This is why the file holds 16 |
 | After that ALT_HOLD case: the pilot selects GUIDED, the companion is still stopped | 2 | GUIDED accepted. The vehicle held its position for 12 s. No RTL (point 2 of 11.5). After the heartbeat came back and stopped again: RTL after 3.2 and 3.3 s |
 | After that ALT_HOLD case: radio failsafe (throttle below `FS_THR_VALUE`) | 2 | `Radio Failsafe`, RTL |
 | GUIDED hover: radio failsafe first, then the stand-in stops, then the radio comes back | 2 | RTL at the radio failsafe. `GCS Failsafe` 3.1 and 3.3 s after the last heartbeat, still RTL. `Radio Failsafe Cleared`, still RTL |
-| GUIDED hover: the stand-in stops, then radio failsafe | 1 | RTL after 3.1 s. Then `Radio Failsafe`, still RTL |
-| LAND at 9 m (asked by the ground station), the stand-in stops | 1 | RTL after 3.1 s |
+| GUIDED hover: the stand-in stops, then radio failsafe | 2 | RTL after 3.1 s in both runs. Then `Radio Failsafe`, still RTL |
+| LAND at 9 m (asked by the ground station), the stand-in stops | 2 | RTL after 3.1 s in both runs |
 | On the ground, disarmed: the stand-in stops | 2 | `GCS Failsafe` after 3.1 and 3.3 s, no mode change. Arming refused for the yaw stick and for a MAVLink command (`PreArm: GCS failsafe on`). After the heartbeat came back: `GCS Failsafe Cleared`, and the yaw stick armed |
 | Armed on the ground in ALT_HOLD: the stand-in stops | 2 | `GCS Failsafe - Disarming` after 3.2 s |
 | No heartbeat from system 1 since power-on (nothing on SERIAL1) | 2 | No failsafe and no pre-arm message. The pilot armed with the yaw stick in ALT_HOLD, climbed, hovered, landed and disarmed. In GUIDED the yaw stick did not arm (`Arm: Guided mode not armable`), but a MAVLink arm and takeoff from the ground station (system 255) did; the vehicle then hovered in GUIDED with no failsafe |
 | An `RC_CHANNELS_OVERRIDE` of channel 6 from system 255 | 2 | Ignored: channel 6 and the mode did not change. There was no control run with the default `MAV_GCS_SYSID` |
 
-The plan was 2 runs for each case. The session ended first, so six cases
-have 1 run: the control, the fast restart, the second `companiond` start,
-"stand-in stops, then radio failsafe", LAND, and (see the table) the
-`companiond` kill has 2 of the 4 planned. Not run at all: the SITL test in
-`test_f_companion_loss.py` (it is skipped, with the reason), the
-`check_params.py sitl` read-back of the 130-parameter file, the failsafe
-with no position estimate, and a gate or harness run with these lines.
+The plan was 2 runs for each case, and 4 for the `companiond` kill. The
+first session ended early, so six cases were short of that: the control,
+the fast restart, the second `companiond` start, "stand-in stops, then
+radio failsafe", LAND, and the `companiond` kill. Their missing runs were
+done later on 2026-11-28 (contract B-F49). The first runs were in the Docker
+container on a Mac. The later runs were on a Linux x86-64 machine. A new
+scratch script flew them, because the first script is not in the repo. The
+new one is not in the repo either. In the later runs the pilot's switch (channel 6)
+selected GUIDED, the ground station armed and took off, and each
+`companiond` kill came less than 20 ms after a heartbeat.
+
+In each of the six cases the FC did the same as in the first run. One
+number is different: the gap of the fast restart, 1.0 s and not 2.0 s. In
+the second run the new process sent its first heartbeat 0.97 s after its
+start. So the gap of a restart with no delay is the age of the last
+heartbeat at the kill (0 to 1 s) plus the start time of the process (about
+1 s on that machine). The first run did not record the age of the last
+heartbeat at its kill. The start time on the Cubie is not known.
+
+Not run at all: the failsafe with no position estimate, and a gate or
+harness run with these lines.
 
 ### 11.3 Bench check (propellers off)
 
