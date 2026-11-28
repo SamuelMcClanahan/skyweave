@@ -179,20 +179,57 @@ def _mode_channel(p: dict[str, float]) -> str | None:
     return None
 
 
+ARM_STOP_CHANNEL = "RC5_OPTION"
+"""The pilot's arm switch (B-D10). ExpressLRS sends channel 5 as its 2-position
+arm channel (B-F22)."""
+
+ARM_ESTOP, MOTOR_ESTOP = 165, 31
+"""RC options "Arm / Emergency Motor Stop" and "Motor Emergency Stop". The two
+share one stop flag in the FC: a press on a channel with 31 clears a stop that
+165 set (B-F46)."""
+
+ARM_OPTIONS = frozenset({41, 153, 154, ARM_ESTOP})
+"""Every RC option that arms from a switch: ArmDisarm (41 up to 4.1, 153 from
+4.2), ArmDisarm with AirMode (154) and Arm / Emergency Motor Stop."""
+
+DISARM_DELAY_S = 10.0
+"""The tested value (B-F46). The FC disarms after half of it once the stop is
+active. With 0 the FC never disarms by itself, and the motors start again
+whenever the switch goes high."""
+
+
+def _rc_options(p: dict[str, float], wanted: frozenset[int]) -> list[str]:
+    return sorted(k for k, v in p.items() if re.match(r"^RC\d+_OPTION$", k) and int(v) in wanted)
+
+
 def _estop(p: dict[str, float]) -> str | None:
-    chans = [k for k, v in p.items() if re.match(r"^RC\d+_OPTION$", k) and v == 31]
-    if len(chans) != 1:
-        return f"exactly one channel must be Motor Emergency Stop (31), got {chans}"
-    if chans[0] in ("RC8_OPTION", f"RC{int(p.get('FLTMODE_CH', 0))}_OPTION"):
-        return f"{chans[0]} cannot be the emergency stop"
+    got = p.get(ARM_STOP_CHANNEL)
+    if got != ARM_ESTOP:
+        return f"{ARM_STOP_CHANNEL} is {got}, expected {ARM_ESTOP} (Arm / Emergency Motor Stop)"
+    shared = _rc_options(p, frozenset({MOTOR_ESTOP}))
+    if shared:
+        return (
+            f"{shared} is Motor Emergency Stop ({MOTOR_ESTOP}); it shares the stop flag "
+            f"with {ARM_ESTOP} and can clear a stop (B-F46)"
+        )
+    if p.get("RC7_OPTION") != 0:
+        return (
+            f"RC7_OPTION is {p.get('RC7_OPTION')}; the file must hold 0, so that an old "
+            f"{MOTOR_ESTOP} on the FC cannot stay"
+        )
+    delay = p.get("DISARM_DELAY")
+    if delay != DISARM_DELAY_S:
+        return (
+            f"DISARM_DELAY is {delay}, expected {DISARM_DELAY_S:g}: the FC disarms after "
+            "half of it once the stop is active"
+        )
     return None
 
 
-def _no_auto_arm(p: dict[str, float]) -> str | None:
-    arming = {41: "ArmDisarm", 153: "ArmDisarm", 154: "ArmDisarm AirMode", 165: "Arm/EStop"}
-    bad = [k for k, v in p.items() if re.match(r"^RC\d+_OPTION$", k) and int(v) in arming]
-    if bad:
-        return f"{bad} would arm from a switch; the baseline has no arm switch"
+def _one_arm_switch(p: dict[str, float]) -> str | None:
+    extra = [k for k in _rc_options(p, ARM_OPTIONS) if k != ARM_STOP_CHANNEL]
+    if extra:
+        return f"{extra} would arm from a second switch; only {ARM_STOP_CHANNEL} may arm"
     if int(p.get("GUID_OPTIONS", 0)) & 1:
         return "GUID_OPTIONS bit 0 lets the transmitter arm in GUIDED"
     return None
@@ -294,8 +331,16 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
     ("R04", "Switch gives ALT_HOLD / GUIDED / RTL; GUIDED only at centre (E1-D16)", _switch_modes),
     ("R05", "The mode channel has no RC option", _mode_channel),
     ("R06", "Approve channel RC 8 is a plain channel ([F7], §9)", _eq("RC8_OPTION", 0)),
-    ("R07", "One guarded motor emergency stop (brief 3.11)", _estop),
-    ("R08", "No arm switch; no transmitter arming in GUIDED (E1-D4)", _no_auto_arm),
+    (
+        "R07",
+        "The arm switch on RC 5 is the emergency stop; nothing shares its stop flag (B-D10)",
+        _estop,
+    ),
+    (
+        "R08",
+        "No second arm switch (B-D10); no transmitter arming in GUIDED (E1-D4)",
+        _one_arm_switch,
+    ),
     ("R09", "Arming checks all on", _eq("ARMING_SKIPCHK", 0)),
     ("R10", "Radio failsafe is RTL (V-D13)", _eq("FS_THR_ENABLE", 1)),
     (
