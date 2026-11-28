@@ -13,7 +13,9 @@ nowhere else:
   tracker's order, as a TRK input stamped like the detection.
 - TRK (a track packet): ``mission.on_track``; then ``guidance.on_track`` with
   the mission view after that packet; then each guidance event goes to
-  ``mission.on_guidance`` as its own GDE input ([M2]).
+  ``mission.on_guidance`` as its own GDE input ([M2]). The [G2a] time-to-contact
+  check (V-D9) reads the same packet and view. It is a log: it changes no
+  output, no record and no state the mission or guidance reads.
 - CMD (a command with its authentication result): ``mission.on_command``.
 - HB (a UI poll that carried the token, [U6], E1-D15):
   ``mission.on_ground_heartbeat``.
@@ -93,6 +95,7 @@ from skyweave2.drone.guidance import (
     Guidance,
     GuidanceConfig,
     MissVector,
+    TauCheck,
     make_law,
     miss_vector,
 )
@@ -328,6 +331,9 @@ class CompanionCore:
         self.tracker = (
             None if config.tracker is None else Tracker(config.tracker, config.camera, vehicle)
         )
+        # V-D9, [G2a]: time to contact against the size range. A log only:
+        # its counters reach no packet and no record, and nothing steers on it.
+        self.tau = TauCheck(config.camera, config.guidance)
         self._recorder = recorder
         self._last_t: int | None = None
         if recorder is not None:
@@ -440,7 +446,9 @@ class CompanionCore:
             self._recorder.packet(t, pkt)
         self.mission.on_track(pkt, t)
         self._after_input(t, out)
-        for ev in self.guidance.on_track(pkt, t, self.mission.view(), self.vehicle):
+        view = self.mission.view()
+        self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))  # [G2a]: a log only
+        for ev in self.guidance.on_track(pkt, t, view, self.vehicle):
             self._guidance_event(ev, out)
 
     def _input_stamp(self, t_rx: int) -> int:
