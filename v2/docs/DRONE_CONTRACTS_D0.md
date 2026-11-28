@@ -11,7 +11,8 @@ and §10 for V-D10; §11.5 findings; decisions B-D5 to B-D9 and E2a4-D1, recorde
 before their code; B-D5 built: findings B-F32 to B-F39, B-F25 closed; B-D7 built:
 T18, [M4], [U6], §9 `ground_link_timeout_ms`, findings B-F40 to B-F46; E2a4-D1
 built: [K1], findings E2a4-F17 to E2a4-F20, the quiet-engine probes and the gate
-not yet run)
+not yet run; E2a-5: [P2], [P2c], [G2a], [K1], [R2], [R3], §9 and §10 for V-D9;
+§11.6 findings)
 **Status:** §2 (JSON wire v1) is FROZEN per `PHASE_E1_BRIEF.md` 3.7. §1 and
 §3-§8 are behavior clauses written in phase E1, labeled clause by clause.
 Nothing in this document is Measured. Numbers marked Provisional are
@@ -153,6 +154,7 @@ frame share that frame's `t_cap`.
 | `age_frames` | int >= 1 | frames | Frames since birth, birth frame counted |
 | `los_n`, `los_e`, `los_d` | float, optional | - | (V-D10, additive) The filtered line of sight in NED [C3], a unit vector (norm 1 within 1e-6) |
 | `dlos_n`, `dlos_e`, `dlos_d` | float, optional | 1/s | (V-D10, additive) The time derivative of that unit vector. Its norm is the line-of-sight rate in rad/s |
+| `dw` | float, optional | px/s | (V-D9, additive) Rate of `w`: the rate state of the [K1] width filter. Positive while the box grows ([P2c]) |
 
 **[P2b] Line of sight on the track packet (V-D10, E2a-4).** The six `los`
 fields are additive in wire v1 ([C7]). A packet has all six or none; a
@@ -169,6 +171,17 @@ while `u`, `v_px` move from packet to packet. When the line of sight has no
 image at `t_cap` (it lies behind the image plane, or outside the lens model,
 [G1]), `u` and `v_px` keep the values of the track's previous packet and
 `du`, `dv` are 0. `w` and `h` stay the box size in raw pixels.
+
+**[P2c] Width rate on the track packet (V-D9, E2a-5).** `dw` is additive in
+wire v1 ([C7]). It is one field. A packet has it or not, whatever its `los`
+fields. It is a finite number of any sign: positive while the box grows,
+negative while it shrinks. It is the rate state of the [K1] width filter, in
+raw pixels per second, after this frame's update. On a coasting packet it is
+the predicted rate (0 once the width rests on the [K1] size floor). The
+companion's tracker [K1] always sends it. A packet without it is still a v1
+track packet (a recording made before V-D9, or another tracker); it has no
+time to contact ([G2a]). No field carries `tau`. Every reader computes it
+from `w` and `dw` by [G2a], so a recording gives the same value offline.
 
 **[P2a] Track death.** `coast_cap` is one configuration value shared by the
 tracker and the companion (it is in the recording's `meta.config` [R2]). A
@@ -313,7 +326,7 @@ ack (companion -> the command's sender):
 
   | `stream` | Other fields | Content |
   | --- | --- | --- |
-  | `meta` | `format` = `skyweave-drone-rec`, `format_v` = 1, `config` (object) | First line. The configuration replay needs: mission constants (including `coast_cap`, `track_timeout_ms`), guidance constants, camera model (mount and lens names, `R_body_cam`, `f`, `cx`, `cy`, distortion; V-D1, V-D11), link constants, law name, gate setting, and, when the companion runs the tracker (E2-D5), the tracker constants (key `tracker`) with its `id_base` [K4]. Never the token. A camera object without the names and distortion (an E1 recording) reads as the E1 camera: `c3_forward`, `e1_f1000`, no distortion |
+  | `meta` | `format` = `skyweave-drone-rec`, `format_v` = 1, `config` (object) | First line. The configuration replay needs: mission constants (including `coast_cap`, `track_timeout_ms`), guidance constants, camera model (mount and lens names, `R_body_cam`, `f`, `cx`, `cy`, distortion; V-D1, V-D11), link constants, law name, gate setting, and, when the companion runs the tracker (E2-D5), the tracker constants (key `tracker`) with its `id_base` [K4]. Never the token. A camera object without the names and distortion (an E1 recording) reads as the E1 camera: `c3_forward`, `e1_f1000`, no distortion. A tracker object without `publish_dw` (a recording made before V-D9) reads as `publish_dw` false: its tracker sends no `dw` ([P2c]), as the tracker that made the recording did. Every other tracker key is required (E2a4-F11) |
   | `detection`, `track`, `mission_state`, `fc_link_health`, `ack` | `pkt` (the packet object) | Packets as on the wire |
   | `command` | `pkt` (the command object; it never contains `token`), `auth_ok` (bool) | Commands as received; the token is removed and replaced by the authentication result. A command record that carries a token is malformed |
   | `mavlink` | `dir` (`rx` or `tx`), `raw` (base64 of the MAVLink2 frame bytes) | Every MAVLink frame the companion receives or sends |
@@ -333,7 +346,8 @@ ack (companion -> the command's sender):
   inputs in place of `track` records, and replay also reproduces the `track`
   records exactly (every field, with their `t_rx`, in file order). A
   recording without the tracker key replays as before, from its `track`
-  records.
+  records. A recording whose tracker has no `publish_dw` (made before V-D9)
+  replays to its own `track` records, which carry no `dw` ([R2], [P2c]).
 - **[R4] Miss vector offline.** The commit miss vector [G6] is computable from
   a recording alone: the `track` record whose `pkt.track_id` and `pkt.t_cap`
   match the `commit:<track_id>:<t_cap>` event; `target_width_m` from the last
@@ -535,6 +549,40 @@ Every transition the code makes is a row here; any other change is a defect.
   `w >= w_min_px`. Otherwise the assume-and-bound fallback applies:
   `r = clamp(r_assume, r_min, r_max)`, and the range source is "assumed".
   Onboard scope is bearing plus size range only; no 3D target estimation.
+- **[G2a] Time to contact and the size-range cross-check** (V-D9, E2a-5).
+  E2a publishes and logs. Nothing steers on `tau` or on the cross-check:
+  [G3], [G4], [G5] and [G7] do not read them.
+  - **Time to contact.** `tau = w / dw` seconds, from the raw `w` and `dw`
+    of one track packet ([P2c]). It needs neither `f` nor `W`. It is defined
+    only when all four hold: the packet carries `dw`; `state = confirmed` (a
+    coasting packet's `w` and `dw` are predictions, and a tentative track's
+    rate has not settled); the box grows fast enough, `dw > 0` and
+    `w / dw <= tau_max_s`; and the box is not clipped at the frame edge. A
+    box is not clipped when its raw box `u +- w/2`, `v_px +- h/2` lies at
+    least `tau_edge_margin_px` inside the frame
+    `[-0.5, 1919.5] x [-0.5, 1199.5]` ([C2]) on all four sides. Otherwise
+    the packet has no `tau`: the value is absent, never a sentinel number.
+  - **Cross-check.** `tau` is a time and the [G2] range is a distance. A
+    speed links them. The check uses the vehicle's own closing speed
+    `v_c = v_ned . los`: `v_ned` is the newest `LOCAL_POSITION_NED` velocity
+    ([F2]) and `los` the packet's line of sight ([P2b]). A static target is
+    assumed. A packet is checked when it is an engaged-track packet in
+    `ENGAGED`, its `tau` is defined, its [G2] range source is the size
+    (`w >= w_min_px`), it carries `los`, the FC velocity is known, and
+    `v_c >= tau_vc_min`. Then `rho = r / (v_c * tau)`, with `r` the [G2]
+    range. With a correct `W` and a static target `rho` is 1. With a primed
+    `W` that is k times the true width `rho` is k. The packet is a mismatch
+    when `rho > tau_ratio_max` or `rho < 1 / tau_ratio_max`.
+  - **Log.** The companion core counts the checked packets (`tau_checked`)
+    and the mismatches (`tau_mismatch`) and keeps the sum of `ln rho`, which
+    gives the geometric mean of `rho` (`tau_ratio_gmean`). The companion
+    warns when `tau_mismatch` has grown, at most once per 5 s. The harness
+    writes the three numbers to `run.json`. They are in no packet and no
+    recorded stream. The check reads only what a recording carries (`track`
+    records, the prime command, `mavlink` rx records, the camera in
+    `meta.config`) and the four §9 constants, so it can be made again from a
+    recording. The constants are not in `meta.config`: replay does not need
+    them ([R2]).
 - **[G3] Pure pursuit to the standoff point** (pluggable law; v1 law). The
   target's relative position is `p = r * los` (NED). The standoff point is
   level with the target, `s` short of it horizontally:
@@ -850,6 +898,8 @@ From brief §6 unless marked "E1". All Provisional.
 | camera lens `f`, `cx`, `cy` (V-D1) | `e1_f1000`: 1000 px, 959.5, 599.5 (E1 placeholder). `hfov100`: 806 px, 959.5, 599.5 (100 deg HFOV, `960 / tan(50 deg)` = 805.5; half-angles 50.0 deg along u, 36.7 deg along v; V-F1, E2-D2). Both uncalibrated (E1-F3) | [G1] |
 | lens distortion `(k1, k2, p1, p2, k3)` (V-D11) | all 0 until calibrated. The E2a-2 closed-loop check uses `k1` = -0.3 as a placeholder | [G1] |
 | `w_min_px`, `r_assume`, `r_min`, `r_max` | 4 px, 15 m, 1 m, 60 m (E1) | [G2] |
+| `tau_max_s`, `tau_edge_margin_px` | 4.0 s, 8 px (E2a-5, V-D9) | [G2a] |
+| `tau_vc_min`, `tau_ratio_max` | 0.5 m/s, 2.0 (E2a-5, V-D9) | [G2a] |
 | `Kp`, `deadband_m`, `a_max` | 0.8 1/s, 0.25 m, 2.0 m/s^2 (E1) | [G3] |
 | `margin_m`, `nose_clearance_m` | 0.05 m, 0.3 m (E1) | [G3] |
 | `K_yaw`, `yaw_rate_max` | 1.5 1/s, 90 deg/s (E1) | [G3] |
@@ -875,10 +925,10 @@ Tone table (E1, [F8], [M12]): `ACQUIRING`, `ENGAGED`, `TOUCH`, `LOST`,
 | Series | Clauses | Content | Tier |
 | --- | --- | --- | --- |
 | P | [C5]-[C9], [P1]-[P5] | Golden packet fixtures beside the tests; byte-exact canonical encoding; decode/encode round-trip; unknown-field tolerance; version, type, range, and undecodable-input rejection through one error type | fast |
-| R | [R1]-[R4] | Recording round-trip; token never recorded; replay of a recorded stream reproduces mission states, acks (except `rejected_malformed`), and setpoints, and, when the tracker runs in the core, the track records (E2-D5); miss vector recomputed offline | fast |
+| R | [R1]-[R4] | Recording round-trip; token never recorded; replay of a recorded stream reproduces mission states, acks (except `rejected_malformed`), and setpoints, and, when the tracker runs in the core, the track records (E2-D5), with `dw` or, for a recording made before V-D9, without it; miss vector recomputed offline | fast |
 | M | [M1]-[M12], T01-T24 | Every transition and every command rejection; precedence; lock stickiness against a higher-scoring track; approve settle; edge-gated launch; exit retries | fast |
-| K | [K1]-[K4], [P2a], [P2b] | Provisional tracker: M-of-N confirm, coast cap and final packet, id uniqueness across restarts; world angles (V-D10): one id through the vehicle's yaw and pitch, a zenith pass, re-centering, degraded frames dropped, the packet's line of sight and pixels | fast |
-| G | [G1]-[G12] | Synthetic geometry: known offsets give known commands, commit decisions, and miss vectors | fast |
+| K | [K1]-[K4], [P2a], [P2b] | Provisional tracker: M-of-N confirm, coast cap and final packet, id uniqueness across restarts; world angles (V-D10): one id through the vehicle's yaw and pitch, a zenith pass, re-centering, degraded frames dropped, the packet's line of sight and pixels; the width rate `dw` (V-D9) | fast |
+| G | [G1]-[G12], [G2a] | Synthetic geometry: known offsets give known commands, commit decisions, and miss vectors; time to contact on a synthetic approach at a known closing speed, its clip and growth limits, and the size-range cross-check with a right and a wrong primed `W` (V-D9) | fast |
 | F | [F1]-[F11] | Interlock refusal and SITL proof, gate provably blocks sends, setpoint form and limits, staleness via injected clock, radio approve detector; SITL scripted run (arm, takeoff, velocity, land) and injected attitude staleness | fast + slow (SITL) |
 | D | [P1], [C1], [C2], B-D2 | percepd v1 (`test_d_percepd.py`): letterbox and its inverse, decode per output layout, NMS, class filter, flight-grid mapping, packets through the frozen decoder, keep-latest gaps, source and send failures. One optional test runs a real model when a file is given | fast |
 | U | [U1]-[U7] | Headless: command idempotency, invalid-state rejection, four commands only, render from a recorded stream | fast |
@@ -901,7 +951,8 @@ Tracker clauses (Provisional reimplementation, brief §2 spec):
   is one pixel at the image center. When the filtered direction is more than
   `recenter_deg` (5 deg, Provisional) from `d0`, `d0` moves to it; the line
   of sight and its rate do not change. The size filters run on the raw pixel
-  width and height. A box whose center has no finite ray ([G1]) is ignored.
+  width and height. The width filter's rate state is published as `dw`
+  ([P2c], V-D9). A box whose center has no finite ray ([G1]) is ignored.
   An attitude-degraded detection frame ([G1]: no attitude sample within
   `attitude_bound_ms` of its `t_cap`) is dropped whole: it gives no packet,
   changes no track, and is counted. A frame that rests on a held sample
@@ -1138,3 +1189,23 @@ none is Measured.
 | E2a4-F18 | Recordings made with the world-angle tracker before E2a4-D1 (2026-11-28, PR #10 up to this change) do not replay: `meta.config.tracker` has no `attitude_hold_max_ms`, and the read fails with an error that names the key. This is the E2a4-F11 rule (every tracker key is required), kept because it needs no code. To replay such a recording, check out the commit in its scorecard's `versions.git`. Reading a missing key as "no limit" would replay them; not built | Chosen |
 | E2a4-F19 | The 30 ms default cuts the false rate of E2a4-F15 but does not remove it. Fast fixture (K test): the vehicle turns at 45 deg/s past a static balloon, noise-free boxes at 60 fps, and the FC frames stop for 220 ms, at each of the five ways the gap can fall against the frame times. Rule off (limit 100): the rate reaches 0.59 to 0.66 rad/s and the balloon gets a new id, 5 of 5. Limit 30: the rule drops 4 or 5 frames per gap; the rate reaches 0.12 to 0.24 rad/s; the id is kept in 4 of 5. Reason: a sample held 30 ms in that turn is 1.35 deg (24 px) off, and one or two such frames are still used. The same fixture with other limits (a scratch sweep, not a committed test): 20 ms gives at most 0.16 rad/s and keeps the id 5 of 5; 10 ms at most 0.07 rad/s; 0 ms no false rate. The default stays 30, as E2a4-D1 says. A lower limit is a tuning question for probe seeds. 20 ms is one `ATTITUDE` period at the 50 Hz of [F2]: a frame that arrives with no latency while one `ATTITUDE` is late would then be dropped | Finding |
 | E2a4-F20 | SITL status of E2a4-D1 (2026-11-28). Done: one probe run (P1-P7, probe seeds 0-2, `--speedup 2 --jobs 4`, code of commit 28429ff). The engine was NOT quiet: another agent's single SITL job ran on it for about 4 of the 4.5 minutes, and the runs show stalls (`ATTITUDE` gaps up to 1660 ms, ticks up to 1658 ms late). Result of that run: 6 of 21 pass (E2a4-F8: 8 of 21; not comparable, because of the stalls); all 21 recordings replay exactly ([R3]); of 63 208 detection frames the rule dropped 286 (`hold_dropped`) and [G1] dropped 609 (`degraded_dropped`). In the 9 runs with no `ATTITUDE` gap over 50 ms (three P3, three P4, two P5, one P6; 21 169 frames) the rule dropped 0 frames; the oldest held sample a frame used was 13 ms, and one frame used a sample held over 10 ms. In the other 12 runs the rule dropped 3 to 82 frames per run. NOT done: the probe run on a quiet engine (the count the decision asks for; the target is none); a run with a controlled forced attitude gap (for example S4 on probe seeds, whose FC-link blackout is one); the E1 gate. No gate result exists for this change. Reason: the Mac that hosts the SITL container slept from about 02:20; the runs moved to a Linux x86 session | Finding |
+
+### 11.6 E2a-5 width rate and time to contact (2026-11-28)
+
+Work item E2a-5 of `PHASE_E2_BRIEF.md` implements V-D9. The PR that adds
+this block edits [P2], [K1], [R2], [R3], §9 and §10, and adds [P2c] and
+[G2a]. The tracker publishes the width rate. The companion core computes
+time to contact and cross-checks it against the size range. E2a publishes and logs:
+guidance laws, the commit gate, the terminal segment and gate scenes S1-S6
+do not change, and nothing reads `tau` to steer. The tracker's constants are
+the E1 numbers; nothing was tuned. Numbers are Provisional; none is
+Measured. Rows E2a5-F1 to E2a5-F6 were written before the code.
+
+| ID | Item | Label |
+| --- | --- | --- |
+| E2a5-F1 | Track packet field ([P2], [P2c]): `dw`, px/s, the rate state of the [K1] width filter. The name follows `du` and `dv`. It is one optional field with no all-or-none rule: it does not depend on the `los` fields. Any finite value is valid. No height rate is published: V-D9 names the width, and [G2] reads the width. New golden `track_dw.json` (the `track_los` packet plus `dw`); the `track.json` and `track_los.json` goldens keep their bytes | Chosen |
+| E2a5-F2 | `tau` is computed on the companion side from `w` and `dw` ([G2a]). It is not a packet field. Reasons: V-D9 asks only for the width rate on the packet; a `tau` field would repeat two fields that the packet already carries; the limits of validity (edge margin, `tau_max_s`) are thresholds of the reader, and E2b will tune them, so they do not belong in the tracker's recorded constants; any reader of a recording gets the same value. The code is one function in `guidance.py` | Chosen |
+| E2a5-F3 | When `tau` is defined ([G2a]). "Grows": `dw > 0` and `w / dw <= tau_max_s` (4.0 s). The growth limit is relative to the width because the detector's size noise is relative. Hand estimate, made before any run: with the E1 size-filter constants at 60 fps the steady rate noise is about 2.4 px/s per px of width noise, so 3 % size noise (the harness's Provisional detector noise) gives a `dw` noise of about 7 % of `w` per second, and a box that does not grow passes a 4 s limit by noise in about 0.03 % of packets. "Not clipped": the packet's raw box lies at least `tau_edge_margin_px` (8 px) inside the frame on all four sides. The box is the packet's own (`u`, `v_px`, `w`, `h`), so a reader needs nothing else. 8 px is about three times the filtered edge noise of a 400 px box under that noise. `state = confirmed` only. Undefined means absent (`None` in code), never a number | Chosen (numbers Provisional) |
+| E2a5-F4 | The cross-check needs a speed, because `tau` is a time and the size range is a distance. V-D9 does not say which. Chosen: the vehicle's own speed along the line of sight, from the FC's `LOCAL_POSITION_NED` velocity. It is the only speed on board that does not depend on `W`. A static target is assumed. The check runs on engaged-track packets in `ENGAGED` only: that is where guidance uses the size range ([G3], [G9]); in `TOUCH` guidance takes no tracker input ([G5]). `rho = r / (v_c * tau)` estimates the factor by which the primed `W` is wrong. Mismatch outside `[1 / tau_ratio_max, tau_ratio_max]` with `tau_ratio_max` 2.0; checked only when `v_c >= tau_vc_min` (0.5 m/s). The band is wide on purpose: by the hand estimate of E2a5-F3 the noise in `rho` is about 25 % at `tau` 3.5 s. Log: counters `tau_checked` and `tau_mismatch` and the geometric mean `tau_ratio_gmean` on the companion core, a rate-limited warning, and `run.json`. A counter, not an event: an event would change the `mission_state` records of every run, the gate's too. The four constants are not in `meta.config`, because no recorded stream depends on them; so every older recording still reads | Chosen (numbers Provisional) |
+| E2a5-F5 | Gate fixture and its tolerance, declared before the first run of the fixture. Fixture: the E1 camera (`c3_forward`, `f` 1000 px), a level vehicle that flies north at a constant 2.5 m/s (the §9 `v_max`) straight at a static balloon at its own height, from 12 m away, noise-free boxes from the synthetic camera at 60 fps, through the real tracker. Truth: `tau_true` = the true camera depth divided by 2.5 m/s. Declared tolerance: on every packet with `tau_true` between 1.0 s and 3.5 s, `tau` is defined and `0 <= tau - tau_true <= 0.5 s`. The same holds for a 1.0 m and for a 0.3 m balloon (`tau` needs no `W`). Hand estimate behind the number, made before any run: the E1 width filter (process noise 200 px/s^2, 2 px measurement noise) is a constant-rate filter with a rate delay of about 0.14 s; the width of an approaching target grows faster and faster, so `dw` reads low and `tau` reads late by about twice that delay, 0.25 to 0.35 s, at every `tau` in the window. So the sign is declared too: `tau` is never early. The tolerance is a bound on this estimator as it is, not a statement that it is good enough for V-D5 | Chosen (number Provisional) |
+| E2a5-F6 | [R3] and older recordings. The tracker's arithmetic does not change; only the packet gets one more field. A new tracker key `publish_dw` (bool, default true, always written to `meta.config.tracker`) says whether the tracker sends `dw`. A tracker object without the key reads as false ([R2]). So a recording made with the world-angle tracker before this change (E2a4-D1 to V-D9) replays to its own `track` records, unchanged. This is the [R2] camera precedent (a missing name reads as the E1 camera), not the E2a4-F11 rule: here the old behavior is exactly known and costs one line. The E2a4-F11 and E2a4-F18 refusals stay: every other tracker key is required. A fixture recorded with the code of commit 329c369 pins this | Chosen |
