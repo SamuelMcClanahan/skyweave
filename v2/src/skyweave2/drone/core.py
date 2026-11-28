@@ -447,9 +447,11 @@ class CompanionCore:
         self.mission.on_track(pkt, t)
         self._after_input(t, out)
         view = self.mission.view()
-        self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))  # [G2a]: a log only
         for ev in self.guidance.on_track(pkt, t, view, self.vehicle):
             self._guidance_event(ev, out)
+        # [G2a] (V-D9): a log only, after the mission and guidance are done with
+        # the packet. It reads the view guidance read.
+        self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))
 
     def _input_stamp(self, t_rx: int) -> int:
         if isinstance(t_rx, bool) or not isinstance(t_rx, int) or t_rx < 0:
