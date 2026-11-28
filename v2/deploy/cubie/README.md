@@ -345,9 +345,16 @@ see no loss:
 | `sudo systemctl restart skyweave-companion` | systemd stops the process and starts a new one at once. Use it only with the vehicle disarmed. On the ground the result is harmless |
 | `sudo systemctl stop`, then `start`, in less than 3 s | The same |
 | `install.sh` on a board in operation (section 9) | It does `systemctl try-restart`. The same |
-| A second companion started by hand on the same UART (`skyweave-run companion`, or `python -m skyweave2.drone.companiond`) | Its heartbeat is also from system 1. It hides the loss of the service's process. Do not start one while the service is in operation |
 | A drop-in file in `/etc/systemd/system/skyweave-companion.service.d/` | It can set a different `RestartSec`. The test reads the repository file only |
 | A restart of the board (power, watchdog) | The time the board needs to start is not measured. It must be longer than 3 s |
+
+Not a path: a second companion started by hand (`skyweave-run companion`,
+or `python -m skyweave2.drone.companiond`). It cannot start while the
+service's process is in operation. The detection port is in use, and the
+program stops with exit code 2 before it opens the FC link (checked on a
+laptop-class machine, not on the board). A different program that sends
+heartbeats as system 1 on the UART would hide a loss
+(`v2/deploy/fc/README.md` section 11.5, point 5).
 
 Bench check, with the companion in operation:
 
