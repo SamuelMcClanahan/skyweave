@@ -38,10 +38,14 @@ v2/docker/sitl/run.sh pytest tests/drone -m sitl             # F series + the ga
 v2/docker/sitl/run.sh shell                                  # bash inside the container
 ```
 
-`-m slow` and `-m sitl` select the same 11 tests; the six
+`-m slow` and `-m sitl` select the same 13 tests (counted by collection on
+2026-11-28); the six
 `test_s_gate_scenario_green_every_repeat[S*]` tests are the whole gate
 (`SKYWEAVE_HARNESS_JOBS` and `SKYWEAVE_HARNESS_SPEEDUP` are passed through).
-The two in `test_s_probes.py` fly the cone frame and the wind.
+The three in `test_s_probes.py` fly the cone frame, the wind and the
+placeholder-lens probe (V-D11). The other four are the F series: three in
+`test_f_sitl.py` and the companion-loss test in `test_f_companion_loss.py`
+(B-D5).
 
 Probe scenarios P1-P7 (contract §8.1) run under `--seed-set probe` only; the
 gate set refuses them. Their airframe and wind reach SITL through the launch

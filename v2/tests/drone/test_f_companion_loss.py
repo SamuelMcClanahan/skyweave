@@ -11,8 +11,9 @@ lint rules for them (R11, R19, R20 of ``check_params.py``) discriminate.
 
 Slow tier (pinned ArduCopter 4.7.0 SITL): heartbeat loss in GUIDED gives RTL. The
 heartbeat comes from ``FcLink`` itself, in the ``real_fc`` mode on SITL's loopback
-port (B-F6): that is the only mode in which fc_link sends one (B-F3, B-F36). This
-test is skipped for now: it was written but never run (see its skip reason).
+port (B-F6): that is the only mode in which fc_link sends one (B-F3, B-F36). The
+test ran first on 2026-11-28 (B-F47). It is one SITL flight of about 60 s at speedup 1;
+the wait for the EKF to use GPS is about 40 s of that.
 """
 
 from __future__ import annotations
@@ -184,11 +185,6 @@ def test_bd5_lint_rules_discriminate(change: dict[str, float], rule: str) -> Non
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(
-    reason="B-D5: written on 2026-11-28 but never run on the pinned SITL (the session "
-    "ended first). Run it on Linux x86-64, correct it if needed, then remove this skip. "
-    "The same case passed with a scratch script (v2/deploy/fc/README.md section 11.2)"
-)
 @pytest.mark.slow
 @pytest.mark.sitl
 def test_bd5_sitl_heartbeat_loss_in_guided_gives_rtl(
@@ -198,14 +194,21 @@ def test_bd5_sitl_heartbeat_loss_in_guided_gives_rtl(
     goes to RTL about ``FS_GCS_TIMEOUT`` after fc_link's last HEARTBEAT (not while the
     heartbeat runs, and not early); a ground station heartbeat (system 255) on SERIAL0
     does not hold the failsafe off; when the heartbeat returns the FC reports the
-    failsafe cleared and stays in RTL."""
+    failsafe cleared and stays in RTL. The delay is read on the FC's own clock
+    (``ATTITUDE.time_boot_ms``), so a slow machine does not change it."""
     params = _baseline()
     lines = {name: params[name] for name in COMPANION_LOSS_LINES}
     timeout_s = params["FS_GCS_TIMEOUT"]
     sitl = SitlInstance(sitl_paths, instance=free_instance(), extra_params=lines)
     pilot = sitl.start(timeout_s=60.0)
     link = FcLink(sitl.companion_endpoint, wall_clock, LinkConfig(real_fc=True))
-    beat = {"on": True, "last_s": 0.0, "next_gcs_s": 0.0}
+    beat = {"on": True, "next_gcs_s": 0.0}
+    last_beat_fc_ms: list[int] = []  # FC boot time at each companion HEARTBEAT, newest last
+
+    def fc_ms() -> int | None:
+        """The FC's clock: ``time_boot_ms`` of the newest ATTITUDE on fc_link (50 Hz, [F2])."""
+        att = link.state.newest_attitude()
+        return None if att is None else att.time_boot_ms
 
     def pump() -> None:
         link.poll()
@@ -216,8 +219,9 @@ def test_bd5_sitl_heartbeat_loss_in_guided_gives_rtl(
         if beat["on"]:
             before = link.tx_frames
             link.maybe_health()  # the companion HEARTBEAT, on the health beat ([F1] (c))
-            if link.tx_frames > before:
-                beat["last_s"] = now
+            t_fc = fc_ms()
+            if link.tx_frames > before and t_fc is not None:
+                last_beat_fc_ms.append(t_fc)
 
     def texts(needle: str) -> list[str]:
         return [s for s in pilot.statustext if needle in s]
@@ -253,9 +257,12 @@ def test_bd5_sitl_heartbeat_loss_in_guided_gives_rtl(
         assert pilot.wait_for(lambda: bool(texts("GCS Failsafe")), timeout_s + 3.0, pump), (
             pilot.statustext[-5:]
         )
-        after_s = time.monotonic() - beat["last_s"]
-        # Measured 3.0 to 3.3 s for the 3 s timeout (v2/deploy/fc/README.md section 11).
-        assert timeout_s - 0.5 <= after_s <= timeout_s + 1.5, after_s
+        t_fc = fc_ms()
+        assert t_fc is not None and last_beat_fc_ms  # the heartbeat did run
+        after_s = (t_fc - last_beat_fc_ms[-1]) / 1000.0
+        # Seen in SITL: 3.0 to 3.3 s for the 3 s timeout (v2/deploy/fc/README.md section 11).
+        # Never early. The firmware default timeout (5 s) is outside the upper bound.
+        assert timeout_s - 0.1 <= after_s <= timeout_s + 1.0, after_s
         assert texts("GCS Failsafe") == ["GCS Failsafe"]  # the plain action, not "Continuing"
         assert pilot.wait_for(lambda: pilot.mode == "RTL", 3, pump), pilot.mode
         assert pilot.armed is True
