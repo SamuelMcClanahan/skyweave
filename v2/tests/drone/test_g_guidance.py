@@ -1766,12 +1766,17 @@ def test_g2a_e2a5f13_a_failing_check_drops_no_output() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sim_cfg", "right_max", "wrong_min", "gmean_max"),
-    [(CLEAN, 0.0, 1.0, 1.0), (NOISY, 0.10, 0.90, 1.25)],
+    ("sim_cfg", "right_max", "wrong_min", "gmean_min", "gmean_max", "wrong_gmean_max"),
+    [(CLEAN, 0.0, 1.0, 0.75, 1.0, 0.3), (NOISY, 0.10, 0.90, 0.93, 1.10, 0.33)],
     ids=["clean", "detector_noise"],
 )
 def test_g2a_cross_check_logs_a_wrong_primed_width_and_not_a_right_one(
-    sim_cfg: CameraSimConfig, right_max: float, wrong_min: float, gmean_max: float
+    sim_cfg: CameraSimConfig,
+    right_max: float,
+    wrong_min: float,
+    gmean_min: float,
+    gmean_max: float,
+    wrong_gmean_max: float,
 ) -> None:
     """[G2a], [G2], [K1], V-D9: a mismatch means the primed W is wrong. One
     approach at 2.5 m/s at a static 1 m balloon through the real core
@@ -1785,62 +1790,98 @@ def test_g2a_cross_check_logs_a_wrong_primed_width_and_not_a_right_one(
     misses) the right width gives a mismatch on at most 10 % of the checked
     packets and the wrong one on at least 90 %. In all four runs more than a
     second of packets is checked. The geometric mean of rho is between 0.75
-    and 1.0 for the right width (tau reads late, so the range from tau reads
-    long), and for the wrong width it is 0.3 times that, within 5 %.
+    and 1.0 for the right width (tau reads late, so the depth from tau reads
+    long) and under 0.3 for the wrong one.
 
-    First run (commit 6c80d1b, finding E2a5-F8): every declared number held
-    but one. Under noise the geometric mean for the right width was 1.003,
-    above the declared 1.0, and 0.301 for the wrong one, above a declared
-    0.3. Reason: the growth limit lets a packet in when noise makes its tau
-    read short, and those packets have a high rho; the hand estimate left
-    that out. The upper bound under noise is now 1.25. It was set after
-    that run: it pins what the code does, it is not a declared tolerance.
-    The noise-free bound (1.0) and the mismatch fractions are as declared."""
+    What the first run showed (commit 6c80d1b; findings E2a5-F8, E2a5-F16):
+    the noise-free numbers and all four mismatch fractions held. Two
+    declared numbers were wrong under noise: the mean was 1.003 for the
+    right width (declared at most 1.0) and 0.301 for the wrong one (declared
+    under 0.3). The cause is one: the growth limit lets a packet in when
+    noise makes its tau read short, and those packets have a high rho. The
+    hand estimate left that out.
+
+    The two noisy bounds below were set after runs; they are not declared
+    tolerances. They pin what the code does: over 41 noise seeds of this
+    fixture (a scratch run) the mean for the right width was 1.014 with a
+    standard deviation of 0.028, from 0.952 to 1.095. The bounds are that
+    mean with three standard deviations to each side, 0.93 to 1.10; a bias
+    of 10 % either way fails on this seed, which gives 1.003. For the wrong
+    width the bound is 0.3 times the upper one. The noise-free bounds are
+    as declared (the run gives 0.900 and 0.270).
+
+    Both runs check the same packets, and rho is proportional to the primed
+    width. So the mean for the wrong width is 0.3 times the other one,
+    exactly; that is asserted too, and it is not an independent fact."""
     right, _, _ = _closed_loop_approach(1.0, sim_cfg)
     wrong, _, _ = _closed_loop_approach(0.3, sim_cfg)
     assert right.mission.state in (S.ENGAGED, S.COASTING)
     for core in (right, wrong):
-        assert core.tau.checked >= 60
+        assert core.tau.checked >= 60 and core.tau_errors == 0
     assert right.tau.mismatch <= right_max * right.tau.checked
     assert wrong.tau.mismatch >= wrong_min * wrong.tau.checked
-    assert 0.75 <= right.tau.ratio_gmean <= gmean_max
-    assert wrong.tau.ratio_gmean == pytest.approx(0.3 * right.tau.ratio_gmean, rel=0.05)
+    assert gmean_min <= right.tau.ratio_gmean <= gmean_max
+    assert wrong.tau.ratio_gmean < wrong_gmean_max
+    assert wrong.tau.checked == right.tau.checked
+    assert wrong.tau.ratio_gmean == pytest.approx(0.3 * right.tau.ratio_gmean, rel=1e-9)
 
 
-def test_g2a_the_check_is_a_log_and_can_be_made_again_from_the_recording() -> None:
-    """[G2a], [R2], [R3], V-D9: the check is a log. It reads the packets; no
-    output and no record depends on it; and it reads only what a recording
-    carries.
-
-    The noisy approach above is run twice: with the §9 constants, and with
-    constants that count every checked packet as a mismatch and check more
-    of them. The counters differ. The two recordings are identical, byte for
-    byte: nothing the core records (track, mission_state, ack) and nothing
-    it decided changed. A fresh core fed the first recording's input records
-    in file order (mavlink rx, detection, command, tick, ground_hb) arrives
-    at the same three numbers as the live core."""
-    live, lines, _ = _closed_loop_approach(1.0, NOISY)
-    strict = TauConfig(tau_max_s=8.0, tau_vc_min=0.1, tau_ratio_max=1.0001)
-    other, other_lines, _ = _closed_loop_approach(1.0, NOISY, strict)
-    assert other.tau.checked > live.tau.checked >= 60
-    assert other.tau.mismatch > live.tau.mismatch
-    assert other_lines == lines
-
+def _replayed_check(lines: list[str]) -> CompanionCore:
+    """A fresh core fed a recording's input records in file order ([R3])."""
     records = list(read_records(lines))
-    again = CompanionCore(CoreConfig.from_obj(records[0].config))
+    core = CompanionCore(CoreConfig.from_obj(records[0].config))
     for r in records[1:]:
         if r.stream is Stream.MAVLINK and r.direction == "rx":
             assert r.raw is not None
-            again.on_mavlink_rx(r.raw, r.t_rx)
+            core.on_mavlink_rx(r.raw, r.t_rx)
         elif r.stream is Stream.DETECTION:
             assert isinstance(r.packet, DetectionPacket)
-            again.on_detection(r.packet, r.t_rx)
+            core.on_detection(r.packet, r.t_rx)
         elif r.stream is Stream.COMMAND:
             assert isinstance(r.packet, CommandPacket) and r.auth_ok is not None
-            again.on_command(r.packet, r.auth_ok, r.t_rx)
+            core.on_command(r.packet, r.auth_ok, r.t_rx)
         elif r.stream is Stream.TICK:
-            again.on_tick(r.t_rx)
+            core.on_tick(r.t_rx)
         elif r.stream is Stream.GROUND_HB:
-            again.on_ground_heartbeat(r.t_rx)
-    assert again.tau.counters() == live.tau.counters()
-    assert live.tau.counters()["tau_checked"] >= 60
+            core.on_ground_heartbeat(r.t_rx)
+    return core
+
+
+def test_g2a_the_check_changes_no_output_and_can_be_made_again_from_the_recording() -> None:
+    """[G2a], [R2], [R3], V-D9: the check is a log. Nothing steers on it, no
+    output and no record depends on it, and it reads only what a recording
+    carries.
+
+    A touch trial under detector noise, flown through the real core to its
+    commit and into the terminal segment, is run twice: with the §9
+    constants, and with constants that count every checked packet as a
+    mismatch and check more of them. The counters differ. Every output of
+    every input is the same in both runs: each setpoint of the pursuit and
+    of the terminal segment, each FC request, each mission state packet with
+    its events (the commit and its miss vector among them), each track
+    packet. The two recordings are identical, byte for byte. (The run
+    without any check at all is the failing-check test above.)
+
+    A fresh core fed the first recording's input records in file order
+    (mavlink rx, detection, command, tick, ground_hb) arrives at the same
+    three numbers as the live core.
+
+    Before the review this test compared two recordings of a standoff
+    approach. A recording made without fc_link holds no setpoints, so it
+    did not show that no setpoint changed (E2a5-F16)."""
+    touch = {"trial_type": TrialType.TOUCH, "t_end": 9_200}
+    live, lines, outputs = _closed_loop_approach(1.0, NOISY, **touch)
+    strict = TauConfig(tau_max_s=8.0, tau_vc_min=0.1, tau_ratio_max=1.0001)
+    other, other_lines, other_outputs = _closed_loop_approach(1.0, NOISY, strict, **touch)
+    assert other.tau.checked > live.tau.checked >= 60
+    assert other.tau.mismatch > live.tau.mismatch
+    assert other_outputs == outputs and other_lines == lines
+
+    setpoints = [o.setpoint for o in outputs if o.setpoint is not None]
+    moving = [c for c in setpoints if math.hypot(c.vn, c.ve, c.vd) > 0.5]
+    events = [e.name for o in outputs for m in o.mission_states for e in m.events]
+    assert len(setpoints) > 50 and len(moving) > 30
+    assert any(n.startswith("commit:") for n in events) and "tone:TOUCH" in events
+    assert live.mission.state is S.TOUCH
+
+    assert _replayed_check(lines).tau.counters() == live.tau.counters()
