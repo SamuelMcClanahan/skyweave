@@ -482,13 +482,13 @@ def time_to_contact(
 
 @dataclass(frozen=True, kw_only=True)
 class TauSample:
-    """[G2a] one checked packet: ``rho = r / (v_c * tau)``."""
+    """[G2a] one checked packet: ``rho = Z / (v_c * tau)``."""
 
     t_cap: int
     track_id: int
     tau_s: float
-    r_m: float  # [G2] size range
-    v_close: float  # the vehicle's own speed along the line of sight, m/s
+    z_m: float  # [G2] depth along the optical axis, f W / w
+    v_close: float  # the vehicle's own speed along the optical axis, m/s
     rho: float
     mismatch: bool
 
@@ -497,10 +497,19 @@ class TauCheck:
     """[G2a] the cross-check of the size range against time to contact, and
     its log (V-D9). It reads packets; it never steers.
 
-    ``rho`` estimates the factor by which the primed ``W`` is wrong: 1 with a
-    correct ``W`` and a static target, k when the primed ``W`` is k times the
-    true width. ``checked`` and ``mismatch`` count packets; ``ratio_gmean``
-    is the geometric mean of ``rho`` over the checked packets.
+    The box width follows the depth along the optical axis, ``w = f W / Z``,
+    so ``tau`` is that depth over its rate. The check therefore compares the
+    [G2] depth ``Z`` with the vehicle's speed along the optical axis,
+    ``v_c = v_ned . k``, where ``k`` is the axis in NED at ``t_cap``:
+    ``rho = Z / (v_c * tau)`` (E2a5-F14; range against the speed along the
+    line of sight is right only for a target on the axis). A static target
+    and a steady attitude are assumed.
+
+    ``rho`` estimates the factor by which the primed ``W`` is wrong: with an
+    exact ``tau`` it is 1 for a correct ``W`` and k when the primed ``W`` is
+    k times the true width. ``checked`` and ``mismatch`` count packets;
+    ``ratio_gmean`` is the geometric mean of ``rho`` over the checked
+    packets.
     """
 
     def __init__(
@@ -532,32 +541,34 @@ class TauCheck:
         pkt: TrackPacket,
         view: MissionViewLike,
         v_ned: tuple[float, float, float] | None,
+        att_cap: Attitude | None,
     ) -> TauSample | None:
-        """One track packet with the mission view after it and the FC's
-        newest velocity (``None`` when unknown). Returns the sample when the
-        packet is checked ([G2a]), else ``None``."""
+        """One track packet with the mission view after it, the FC's newest
+        velocity (``None`` when unknown) and the [G1] attitude sample for
+        the packet's ``t_cap`` (``None`` when attitude-degraded). Returns the
+        sample when the packet is checked ([G2a]), else ``None``."""
         trial = view.trial
         if view.state is not MissionState.ENGAGED or trial is None:
             return None
-        los = pkt.los
-        if pkt.track_id != view.engaged_track_id or los is None or v_ned is None:
+        if pkt.track_id != view.engaged_track_id or v_ned is None or att_cap is None:
             return None
         cfg = self.config
         tau = time_to_contact(pkt, self.cam, cfg)
         if tau is None:
             return None
-        _, r, source = size_range(pkt, self.cam, trial.target_width_m, self.guidance)
+        z, _, source = size_range(pkt, self.cam, trial.target_width_m, self.guidance)
         if source is not RangeSource.SIZE:
             return None
-        v_c = v_ned[0] * los[0] + v_ned[1] * los[1] + v_ned[2] * los[2]
+        axis = r_ned_body(att_cap) @ self.cam.rotation()[:, 2]  # the optical axis in NED
+        v_c = float(v_ned[0] * axis[0] + v_ned[1] * axis[1] + v_ned[2] * axis[2])
         if not v_c >= cfg.tau_vc_min:
             return None
         closing = v_c * tau
         if not (math.isfinite(closing) and closing > 0.0):
             return None  # the product underflowed: no ratio (E2a5-F13)
-        rho = r / closing
+        rho = z / closing
         if not (math.isfinite(rho) and rho > 0.0):
-            return None  # no finite range (outside the lens model, V-D11)
+            return None  # no finite depth (outside the lens model, V-D11)
         bad = rho > cfg.tau_ratio_max or rho < 1.0 / cfg.tau_ratio_max
         self.checked += 1
         self.mismatch += bad
@@ -566,7 +577,7 @@ class TauCheck:
             t_cap=pkt.t_cap,
             track_id=pkt.track_id,
             tau_s=tau,
-            r_m=r,
+            z_m=z,
             v_close=v_c,
             rho=rho,
             mismatch=bad,

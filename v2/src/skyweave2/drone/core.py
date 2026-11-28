@@ -459,7 +459,9 @@ class CompanionCore:
         # never drop the frame's outputs, so a failure in it is caught and
         # counted (E2a5-F13). Replay catches and counts the same ones ([R3]).
         try:
-            self.tau.on_track(pkt, view, self.vehicle.velocity_ned(t))
+            self.tau.on_track(
+                pkt, view, self.vehicle.velocity_ned(t), self.vehicle.attitude_at(pkt.t_cap)
+            )
         except Exception:  # noqa: BLE001 - whatever the log raises, the outputs go out
             self.tau_errors += 1
             if self.tau_errors == 1:

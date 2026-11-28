@@ -1305,14 +1305,15 @@ def _approach(
     seconds: float,
     sim_cfg: CameraSimConfig = CLEAN,
     t0: int = 1_000,
+    cam: CameraModel = CAM,
 ) -> list[tuple[Frame, list[TrackPacket]]]:
     """A level vehicle at 10 m height flies north from ``start_n`` at a
     constant ``v_n`` m/s (the known closing speed). Frames from the real
-    synthetic camera at 60 fps go through the real tracker (the E1 camera,
-    attitude from real ATTITUDE frames). Returns each frame with its track
-    packets."""
-    sim = SyntheticCamera(sim_cfg, seed=20261128, nominal=CAM, t0_ms=t0)
-    trk = Tracker(TrackerConfig(id_base=0), CAM, FcAttitude())
+    synthetic camera at 60 fps go through the real tracker (the E1 camera
+    unless ``cam`` says otherwise, attitude from real ATTITUDE frames).
+    Returns each frame with its track packets."""
+    sim = SyntheticCamera(sim_cfg, seed=20261128, nominal=cam, t0_ms=t0)
+    trk = Tracker(TrackerConfig(id_base=0), cam, FcAttitude())
     out = []
     k = 0
     while sim.capture_time(k) < t0 + round(seconds * 1000):
@@ -1402,6 +1403,11 @@ def test_g2a_tau_is_absent_while_the_box_does_not_grow(v_n: float) -> None:
         assert all(p.dw < 0.0 for p in settled)
 
 
+LEVEL_NORTH = _att(1000)
+"""The [G1] attitude sample of the hand packets: level, facing north, so the
+optical axis of the E1 camera points north."""
+
+
 def _check(
     pkt: TrackPacket,
     *,
@@ -1409,21 +1415,23 @@ def _check(
     state: MissionState = S.ENGAGED,
     engaged: int | None = ID,
     v_ned: tuple[float, float, float] | None = (V_CLOSE, 0.0, 0.0),
+    att: Attitude | None = LEVEL_NORTH,
     cfg: TauConfig = TAU,
     guidance: GuidanceConfig = CFG,
 ) -> tuple[TauCheck, Any]:
     check = TauCheck(CAM, guidance, cfg)
     trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
-    return check, check.on_track(pkt, _view(state, trial, engaged=engaged), v_ned)
+    return check, check.on_track(pkt, _view(state, trial, engaged=engaged), v_ned, att)
 
 
 def test_g2a_cross_check_ratio_and_mismatch_band() -> None:
     """[G2a], [G2], §9 tau_ratio_max (doctrine rule 4), V-D9: the size range
-    against time to contact, with the vehicle's own closing speed.
+    against time to contact, with the vehicle's own speed along the optical
+    axis.
 
     Hand (f = 1000 px, box centered, level vehicle facing north at 2.5 m/s
     north): w = 200 px, dw = 100 px/s gives tau = 2.0 s and v_c = 2.5 m/s,
-    so the range from tau is 5.0 m. Primed W = 1 m: [G2] r = 1000 * 1 / 200
+    so the depth from tau is 5.0 m. Primed W = 1 m: [G2] Z = 1000 * 1 / 200
     = 5.0 m, rho = 1.0, checked, no mismatch. rho is the factor by which
     the primed W is wrong: W = 2 m gives rho = 2.0, exactly on the band and
     not a mismatch; W = 2.01 m is one. W = 0.5 m gives 0.5, not a mismatch;
@@ -1434,7 +1442,7 @@ def test_g2a_cross_check_ratio_and_mismatch_band() -> None:
     check, sample = _check(_tau_pkt())
     assert sample is not None and check.last is sample
     assert (sample.tau_s, sample.v_close) == (2.0, 2.5)
-    assert sample.r_m == pytest.approx(5.0, abs=TOL) and sample.rho == pytest.approx(1.0, abs=TOL)
+    assert sample.z_m == pytest.approx(5.0, abs=TOL) and sample.rho == pytest.approx(1.0, abs=TOL)
     assert (check.checked, check.mismatch, sample.mismatch) == (1, 0, False)
     for width_m, rho, bad in ((2.0, 2.0, False), (2.01, 2.01, True), (0.5, 0.5, False)):
         check, sample = _check(_tau_pkt(), width_m=width_m)
@@ -1449,7 +1457,8 @@ def test_g2a_cross_check_ratio_and_mismatch_band() -> None:
     assert check.ratio_gmean is None
     for width_m in (1.0, 4.0):
         trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
-        check.on_track(_tau_pkt(), _view(S.ENGAGED, trial, engaged=ID), (V_CLOSE, 0.0, 0.0))
+        view = _view(S.ENGAGED, trial, engaged=ID)
+        check.on_track(_tau_pkt(), view, (V_CLOSE, 0.0, 0.0), LEVEL_NORTH)
     assert check.counters() == {
         "tau_checked": 2,
         "tau_mismatch": 1,
@@ -1458,19 +1467,22 @@ def test_g2a_cross_check_ratio_and_mismatch_band() -> None:
 
 
 def test_g2a_cross_check_runs_only_when_both_exist() -> None:
-    """[G2a], [G2], [G9], §9 tau_vc_min (doctrine rule 4), V-D9: a packet is
-    checked only when it is an engaged-track packet in ENGAGED, its tau is
-    defined, its range comes from the size, it carries a line of sight, the
-    FC velocity is known, and the vehicle closes at tau_vc_min (0.5 m/s) or
-    more. Each case below breaks one condition of the checked packet of the
-    test above; none is counted.
+    """[G2a], [G2], [G9], [G1], §9 tau_vc_min (doctrine rule 4), V-D9: a
+    packet is checked only when it is an engaged-track packet in ENGAGED,
+    its tau is defined, its range comes from the size, it is not
+    attitude-degraded, the FC velocity is known, and the vehicle moves along
+    the optical axis at tau_vc_min (0.5 m/s) or more. Each case below breaks
+    one condition of the checked packet of the test above; none is counted.
 
-    The closing speed is the vehicle's velocity along the line of sight:
-    0.5 m/s north toward a target to the north is checked, 0.49 m/s is not,
-    and 2.5 m/s east (across the line of sight) is not. With tau_vc_min at
-    0.4 the 0.49 m/s packet is checked. Hand, all three axes: a line of
-    sight (0, 0.6, -0.8) (east and up) and a velocity (0, 1.5, -2.0) m/s
-    give v_c = 0.9 + 1.6 = 2.5 m/s."""
+    The closing speed is the vehicle's velocity along the optical axis at
+    t_cap (E2a5-F14). With the vehicle level and facing north the axis
+    points north: 0.5 m/s north is checked, 0.49 m/s is not, and 2.5 m/s
+    east (across the axis) is not. With tau_vc_min at 0.4 the 0.49 m/s
+    packet is checked. Hand, all three axes: yaw 90 deg and pitch
+    atan(0.8 / 0.6) = 53.13 deg up put the axis at (0, 0.6, -0.8) (east and
+    up); a velocity (0, 1.5, -2.0) m/s then gives v_c = 0.9 + 1.6 = 2.5 m/s.
+    The packet's own line of sight is not needed: a packet without one is
+    checked."""
     assert TAU.tau_vc_min == 0.5
     skipped = [
         _check(_tau_pkt(), state=S.COASTING),
@@ -1481,7 +1493,7 @@ def test_g2a_cross_check_runs_only_when_both_exist() -> None:
         _check(_tau_pkt(dw=None)),  # no tau: a packet made before V-D9
         _check(_tau_pkt(dw=-100.0)),  # no tau: the box shrinks
         _check(_tau_pkt(w=3.0, h=3.0, dw=1.5)),  # tau 2.0 s, but w < w_min_px: range assumed
-        _check(_tau_pkt(los=None)),
+        _check(_tau_pkt(), att=None),  # attitude-degraded at t_cap ([G1])
         _check(_tau_pkt(), v_ned=None),
         _check(_tau_pkt(), v_ned=(0.49, 0.0, 0.0)),
         _check(_tau_pkt(), v_ned=(0.0, 2.5, 0.0)),
@@ -1493,10 +1505,86 @@ def test_g2a_cross_check_runs_only_when_both_exist() -> None:
     assert sample is not None and sample.v_close == 0.5 and check.checked == 1
     check, sample = _check(_tau_pkt(), v_ned=(0.49, 0.0, 0.0), cfg=TauConfig(tau_vc_min=0.4))
     assert sample is not None and check.checked == 1
-    check, sample = _check(_tau_pkt(los=(0.0, 0.6, -0.8)), v_ned=(0.0, 1.5, -2.0))
+    east_up = _att(1000, yaw=math.pi / 2.0, pitch=math.atan2(0.8, 0.6))
+    check, sample = _check(_tau_pkt(), v_ned=(0.0, 1.5, -2.0), att=east_up)
     assert sample is not None and sample.v_close == pytest.approx(2.5, abs=TOL)
+    check, sample = _check(_tau_pkt(), v_ned=(0.0, 1.5, -2.0))  # the same velocity, axis north
+    assert sample is None
+    check, sample = _check(_tau_pkt(los=None))
+    assert sample is not None and sample.rho == pytest.approx(1.0, abs=TOL)
     check, sample = _check(_tau_pkt(), state=S.ENGAGED)
     assert sample is not None  # the unbroken packet is checked
+
+
+def test_g2a_e2a5f14_ratio_is_depth_over_axis_speed_for_an_off_center_box() -> None:
+    """[G2a], [G2], E2a5-F14: the ratio compares the depth Z with the speed
+    along the optical axis, not the range with the speed along the line of
+    sight. One off-center hand case tells them apart.
+
+    Hand (f = 1000 px, W = 1 m, level vehicle facing north at 2.5 m/s
+    north): a box 200 px wide whose center is 750 px right of the image
+    center. Its ray is (0.75, 0, 1), of length 1.25, so the target is
+    36.87 deg off the axis. Depth Z = 1000 / 200 = 5.0 m; range r = 6.25 m.
+    Speed along the axis 2.5 m/s; along the line of sight (0.8, 0.6, 0) it
+    is 2.0 m/s. tau = 200 / 100 = 2.0 s. A static target at depth 5 m,
+    approached at 2.5 m/s along the axis, has exactly that tau, so the
+    primed width is right and rho = 5.0 / (2.5 * 2.0) = 1.0.
+
+    The other three combinations give other numbers: range over the axis
+    speed 1.25; depth over the line-of-sight speed 1.25; range over the
+    line-of-sight speed (the first build) 1.5625 = 1 / cos^2(36.87 deg)."""
+    pkt = _tau_pkt(u=CX + 750.0, los=(0.8, 0.6, 0.0))
+    z, r, _ = size_range(pkt, CAM, 1.0, CFG)
+    assert (z, r) == (5.0, 6.25)
+    check, sample = _check(pkt)
+    assert sample is not None and check.checked == 1
+    assert (sample.z_m, sample.v_close, sample.tau_s) == (5.0, 2.5, 2.0)
+    assert sample.rho == pytest.approx(1.0, abs=TOL)
+
+
+@pytest.mark.parametrize(
+    ("lens", "width_m", "east_m"),
+    [("e1_f1000", 1.0, 3.0), ("hfov100", 0.3, 5.6)],
+    ids=["e1_1m_3m_east", "hfov100_0.3m_5.6m_east"],
+)
+def test_g2a_e2a5f14_an_off_axis_target_with_the_right_width_is_no_mismatch(
+    lens: str, width_m: float, east_m: float
+) -> None:
+    """[G2a], [K1], E2a5-F14: with the right primed width, a static target
+    and a steady attitude, rho does not depend on where the target is in the
+    image. Two of the reviewer's runs: a level vehicle flies north at
+    2.5 m/s past a static balloon that lies east of its path (noise-free
+    boxes, real tracker), so the balloon moves from 18 to 39 deg off the
+    optical axis (E1 lens, 1 m balloon 3 m east) or from 31 to 49 deg
+    (100 deg lens, 0.3 m balloon 5.6 m east). Every packet with a tau is
+    checked as an engaged-track packet in ENGAGED.
+
+    The same approach flown straight at the balloon gives the reference:
+    there rho is below 1 only by the lag of tau (E2a5-F7). Off axis, every
+    rho stays inside the range of the head-on run (widened by 0.02), and
+    there is no mismatch. In the first build the off-axis rho rose to 1.41
+    and 2.05 on these two runs, with 3 false mismatches on the second."""
+    cam = CameraModel.named(lens=lens)
+
+    def rhos(east: float) -> tuple[TauCheck, list[float]]:
+        balloon = StaticBalloon(anchor_ned=(12.0, east, -10.0), width_m=width_m, height_m=width_m)
+        check = TauCheck(cam, CFG)
+        trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
+        out = []
+        for _, pkts in _approach(balloon, start_n=0.0, seconds=4.6, cam=cam):
+            for pkt in pkts:
+                view = _view(S.ENGAGED, trial, engaged=pkt.track_id)
+                sample = check.on_track(pkt, view, (V_CLOSE, 0.0, 0.0), _att(pkt.t_cap))
+                if sample is not None:
+                    out.append(sample.rho)
+        return check, out
+
+    head_on, ref = rhos(0.0)
+    off_axis, got = rhos(east_m)
+    assert len(ref) >= 90 and len(got) >= 90
+    assert (head_on.mismatch, off_axis.mismatch) == (0, 0)
+    assert max(ref) < 1.0
+    assert min(ref) - 0.02 <= min(got) and max(got) <= max(ref) + 0.02
 
 
 def test_g2a_e2a5f13_a_product_that_underflows_is_skipped_not_divided_by() -> None:

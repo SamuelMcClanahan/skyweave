@@ -65,7 +65,7 @@ from skyweave2.drone.packets import (
 )
 from skyweave2.drone.recording import Record, Recorder, Stream, read_records
 from skyweave2.drone.tracker import id_base_from_start
-from skyweave2.drone.types import LandedState
+from skyweave2.drone.types import Attitude, LandedState
 from skyweave2.drone.vehicle_state import parse_frames
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "r_touch_trial.jsonl"
@@ -1226,9 +1226,10 @@ def test_g2a_vd9_companion_says_when_size_range_and_time_to_contact_disagree(
     """[G2a], V-D9: the companion process warns when the mismatch count of the
     size-range cross-check has grown, at most once per 5 s, with the counts
     and the mean ratio. The companion's own check (``core.tau``) is given
-    engaged-track packets in ENGAGED directly, with the FC's velocity: 2.5 m/s
-    at a box 200 px wide that grows at 100 px/s (tau 2.0 s, so 5.0 m from
-    tau). Primed W = 1 m agrees (rho 1.0); W = 3 m does not (rho 3.0).
+    engaged-track packets in ENGAGED directly, with the FC's velocity and a
+    level attitude facing north: 2.5 m/s north at a centered box 200 px wide
+    that grows at 100 px/s (tau 2.0 s, so a depth of 5.0 m from tau). Primed
+    W = 1 m agrees (rho 1.0); W = 3 m does not (rho 3.0).
 
     No warning before a mismatch. One after the first mismatch (1 of 2
     packets, mean ratio sqrt(3) = 1.73). None for a second mismatch inside
@@ -1278,6 +1279,9 @@ def test_g2a_vd9_companion_says_when_size_range_and_time_to_contact_disagree(
             state=MissionState.ENGAGED, trial=trial, engaged_track_id=7, candidate_id=None
         )
 
+    level = Attitude(t_ms=T0, time_boot_ms=T0, roll=0.0, pitch=0.0, yaw=0.0)
+    north = (2.5, 0.0, 0.0)
+
     def warnings() -> list[str]:
         return [r.getMessage() for r in caplog.records if "time to contact" in r.getMessage()]
 
@@ -1285,15 +1289,15 @@ def test_g2a_vd9_companion_says_when_size_range_and_time_to_contact_disagree(
         with caplog.at_level("WARNING"), Companion(config, UI_TOKEN, clock=clock) as comp:
             comp.start()
             tau = comp.core.tau
-            assert tau.on_track(pkt, engaged(1.0), (2.5, 0.0, 0.0)).mismatch is False
+            assert tau.on_track(pkt, engaged(1.0), north, level).mismatch is False
             comp.run_once()
             assert warnings() == []
-            assert tau.on_track(pkt, engaged(3.0), (2.5, 0.0, 0.0)).mismatch is True
+            assert tau.on_track(pkt, engaged(3.0), north, level).mismatch is True
             comp.run_once()
             assert len(warnings()) == 1
             assert "1 of 2" in warnings()[0] and "mean ratio 1.73" in warnings()[0]
             assert "target_width_m" in warnings()[0]
-            tau.on_track(pkt, engaged(3.0), (2.5, 0.0, 0.0))
+            tau.on_track(pkt, engaged(3.0), north, level)
             clock.t += 1_000
             comp.run_once()
             assert len(warnings()) == 1
