@@ -10,7 +10,7 @@ V-F6 airframe numbers. It was not loaded on the real flight controller (FC).
 
 | File | Content |
 | --- | --- |
-| `skyweave_cone_x.param` | 130 parameters, `NAME,VALUE`, in 15 groups |
+| `skyweave_cone_x.param` | 131 parameters, `NAME,VALUE`, in 15 groups |
 | `README.md` | This file: the reason and the source of each value |
 | `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back |
 
@@ -81,15 +81,15 @@ is different.
 4. **Companion wiring (`SERIAL1_*`, `BRD_SER1_RTSCTS`).** The file expects
    3 wires on UART7 (TX7, RX7, GND). If RTS and CTS are connected, set
    `BRD_SER1_RTSCTS` 1.
-5. **Transmitter channels (`RCMAP_*`, `FLTMODE_CH`, `RC7_OPTION`).** Set the
+5. **Transmitter channels (`RCMAP_*`, `FLTMODE_CH`, `RC5_OPTION`).** Set the
    transmitter to this channel order:
 
    | Channel | Function | Radio control |
    | --- | --- | --- |
    | 1, 2, 3, 4 | Roll, pitch, throttle, yaw (AETR) | Sticks |
-   | 5 | ExpressLRS arm channel. No function in the FC | 2-position switch |
+   | 5 | Arm switch and emergency stop (B-D10). It is also the ExpressLRS arm channel | 2-position switch, not a momentary switch |
    | 6 | Flight mode: ALT_HOLD / GUIDED / RTL | 3-position switch |
-   | 7 | Motor emergency stop | Guarded momentary switch (EdgeTX logical switch, hold 0.5 s) |
+   | 7 | No function | Nothing. Remove the old emergency stop switch from the model |
    | 8 | Approve, read by the companion ([F7]) | 2-position or momentary switch |
 
    ExpressLRS sends channel 5 as a 2-position channel in its Hybrid and
@@ -128,9 +128,11 @@ is different.
     with the motor test, as the ArduPilot page "Setting motor range" tells
     you. This vehicle has much thrust for its weight, so a high
     `MOT_SPIN_MIN` removes much of the control range below hover.
-11. **Emergency stop switch (`RC7_OPTION` 31).** Make sure that the switch
-    is low (below 1200 us) when it is released. The FC refuses to arm while
-    the switch is high.
+11. **Arm switch (`RC5_OPTION` 165).** The arm switch is the emergency
+    stop (section 12). Make sure that channel 5 is below 1200 us with the
+    switch at "disarmed" and above 1800 us at "armed". Make sure that no
+    other switch or mix of the transmitter moves channel 5. Make sure that
+    channel 7 does not move (`RC7_OPTION` 0).
 12. **SD card.** Put a card in the FC. With `ARMING_SKIPCHK` 0 the FC
     refuses to arm when it cannot write a log.
 
@@ -220,11 +222,12 @@ companion asks for each message with `MAV_CMD_SET_MESSAGE_INTERVAL`
 | `FLTMODE4` | 4 | GUIDED. Switch centre, 1500 us (slot 4: 1491 to 1620 us). GUIDED is on this slot only, because the move into GUIDED is the launch gate | Contract E1-D4, T03 |
 | `FLTMODE5` | 6 | RTL (slot 5: 1621 to 1749 us). A value between centre and high must not be GUIDED | Contract V-D13 |
 | `FLTMODE6` | 6 | RTL. Switch high, 2000 us (slot 6: 1750 us and above). The hard abort | Contract [M11], V-D13 |
-| `RC5_OPTION` | 0 | Channel 5 has no FC function. It is the ExpressLRS arm channel. Default | ELRS |
+| `RC5_OPTION` | 165 | Arm / Emergency Motor Stop on the arm switch. High arms in a pilot mode. Low stops the motors in any mode. Channel 5 is the ExpressLRS arm channel. CHECK 11. Section 12 | Contract B-D10, B-F46; AUX; ELRS |
 | `RC6_OPTION` | 0 | The mode channel must have no other function. Default | AUX |
-| `RC7_OPTION` | 31 | Motor Emergency Stop on the guarded momentary switch. CHECK 11 | Brief 3.11; AUX |
+| `RC7_OPTION` | 0 | No function. Before B-D10 it was 31 (Motor Emergency Stop). Options 31 and 165 share one stop flag in the FC, so 31 must not stay on any channel. The file holds 0 so that an old 31 on the FC cannot stay | Contract B-D10, B-F46; AUX |
 | `RC8_OPTION` | 0 | Approve channel: a plain channel. The companion reads it from `RC_CHANNELS`. Default | Contract [F7], §9 |
-| `ARMING_RUDDER` | 2 | The pilot arms and disarms with the yaw stick. There is no arm switch. Default | PARAM |
+| `ARMING_RUDDER` | 2 | The yaw stick still arms and disarms. Default. With the arm switch low the FC refuses a yaw-stick arm (section 12) | PARAM |
+| `DISARM_DELAY` | 10 | Seconds on the ground with low throttle before the FC disarms by itself. Default. When the emergency stop is active, the delay is half of this value: 5 s. Range 0 to 127. With 0 the FC never disarms by itself | Contract B-D10, B-F46; PARAM |
 
 Notes:
 
@@ -236,11 +239,9 @@ Notes:
 - `GUID_OPTIONS` 0 means that the transmitter cannot arm in GUIDED. Only
   the companion can (contract [M12]), and its setpoint gate is locked on the
   real FC (B-D1).
-- Emergency stop: the motors stop while channel 7 is high. If the pilot
-  releases the switch while the FC is armed, the motors can start again.
-  ArduPilot disarms after a delay while the stop is active (AUX names
-  `DISARM_DELAY`). Hold the switch until the FC is disarmed. Do a test of
-  this on the bench with the propellers off.
+- Emergency stop: the arm switch (channel 5) low stops the motors in any
+  mode. Section 12 has the behaviour, the pilot's procedure and the bench
+  check. Lint rules R07 and R08 hold these lines.
 
 ### 3.4 ESC and motors
 
@@ -495,6 +496,8 @@ It differs on purpose here:
 | `PSC_D_ACC_P`, `PSC_D_ACC_I` | 0.05, 0.1 | 0.02, 0.04 | Low hover throttle |
 | Filters, `ATC_ACC_*` | defaults (20 Hz, 1100) | 74 Hz, 37 Hz, 1674 | 5.1 in start tune |
 | `MAV2_EXTRA1` | 10 | not set | SITL needs it for the [F1] (b) proof only |
+| Arm switch | None. The harness pilot uses channel 5 as the mode switch | `RC5_OPTION` 165 on channel 5 | The emergency stop (B-D10). The FC refuses the mission's arm while the stop is active. The committed harness cannot fly with this line (section 12.4) |
+| `RC7_OPTION` | 7 (`copter.parm`) | 0 | No function on channel 7 (B-D10) |
 
 Before the first autonomous flight, do one of these: run the SITL gate with
 this file as a defaults file, or set the limits back to the tested values.
@@ -512,7 +515,7 @@ own 5-column format and skip every line of this file. Neither was tried
 here. With QGroundControl, continue only if the comparison shows the
 parameters of this file.
 
-The file holds 130 of about 1300 parameters. A parameter that is not in the
+The file holds 131 of about 1300 parameters. A parameter that is not in the
 file stays as it is on the FC. Thus start from a clean FC.
 
 1. Connect the FC with USB. No battery.
@@ -560,7 +563,9 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
    - Channel 6 shows about 1000, 1500 and 2000 us. The flight mode shows
      ALT_HOLD at low. With a GPS fix it shows GUIDED at centre and RTL at
      high. With no fix the FC refuses those two modes.
-   - Channel 7 is low when released and high when held.
+   - Channel 5 shows about 1000 us with the arm switch at "disarmed" and
+     about 2000 us at "armed". Leave it at "disarmed".
+   - Channel 7 does not move.
    - Channel 8 goes above 1700 us when the approve switch is on
      (`approve_pwm_high`, contract §9).
    - Set the transmitter to off. Mission Planner must show that the RC
@@ -583,7 +588,7 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
    is wrong: do check 9. Then check each spin direction against the QUAD X
    picture on the MOTORS page. Then find the lowest percent at which all
    four motors turn reliably, and set `MOT_SPIN_ARM` and `MOT_SPIN_MIN`
-   (check 10). Then do the emergency stop test (section 3.3).
+   (check 10). Then do the arm switch check of section 12.5.
 10. **Record.** Save the FC's parameters to a file again. Record each
     value that changed, so that the baseline can be updated with a recorded
     reason. A value from the bench stays Provisional until a recorded
@@ -634,6 +639,9 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
    SITL run.
 6. **No FC speed limit on velocity setpoints.** Section 3.14. The FC flies
    the velocity that the companion sends. Only [F6] limits it.
+7. **Emergency stop on the arm switch.** Contract B-D10, Provisional: the
+   owner's explicit yes is still open. Section 12 has the behaviour, the
+   pilot's procedure, the SITL results and the open points (12.6).
 
 ## 10. Validation
 
@@ -641,7 +649,7 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
 
 | Check | What it proves | Needs |
 | --- | --- | --- |
-| `lint` | The file parses, has no duplicate, holds the 20 project rules (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
+| `lint` | The file parses, has no duplicate, holds the 20 project rules R01 to R20 (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
 | `meta` | Each name is in ArduPilot's parameter metadata for Copter stable-4.7.0 (`apm.pdef.xml`), and each value is in the documented range, is a documented value, or sets only documented bits | The metadata file in `<repo>/_local/ardupilot-pdef/` (git-excluded); `--download` gets it from `autotest.ardupilot.org` |
 | `sitl` | The pinned SITL starts with the file as a defaults file, and each parameter reads back with the file's value | Linux x86-64: `v2/docker/sitl/run.sh shell -c "python deploy/fc/check_params.py sitl"` |
 
@@ -670,6 +678,21 @@ Results on 2026-11-28, after the companion-loss lines (B-D5, section 11):
 - `sitl`: not run again for the 130-parameter file. The five companion-loss
   lines were in the defaults file of every SITL run of section 11.2, and
   SITL acted on them; the read-back of the whole file is still to do.
+
+Results on 2026-11-28, after the arm switch lines (B-D10, section 12):
+
+- `lint`: 131 parameters, 20 rules, 0 failed. The file from before B-D10
+  fails R07.
+- `meta`, stable-4.7.0 (the same file hash, downloaded again): 131 names
+  found, 0 failed. 57 values checked against a range, 51 against a value
+  list, 15 against a bit list, 8 by name only. The metadata gives
+  `RC5_OPTION` 165 as "Arm/Emergency Motor Stop", `RC7_OPTION` 0 as "Do
+  Nothing", and `DISARM_DELAY` a range of 0 to 127 s, with half the delay
+  while the emergency stop is active. The same check against
+  stable-4.7.1: 0 failed.
+- `sitl`, pinned ArduCopter 4.7.0: 129 parameters read back equal, 0
+  differ. 2 are not in SITL: `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`. This is
+  also the read-back that was open for the companion-loss lines.
 
 What these checks do not prove: that a value is right for this vehicle.
 SITL accepts a value that is out of range, and the metadata file lists some
@@ -879,3 +902,249 @@ Cubie needs to start.
    never gets a first one. Also, with `MAV_GCS_SYSID` 1 the FC ignores the
    harness's RC override of the mode switch. A gate run with the baseline
    as a defaults file (section 5) needs both points solved first.
+
+## 12. Emergency stop on the arm switch (contract B-D10)
+
+Decision B-D10 (2026-11-28, Provisional): the pilot's arm switch on RC
+channel 5 arms the vehicle, and it is the emergency stop. Decision B-D6
+gives the rule behind it: the radio and the FC own the safety functions, and
+no safety function depends on the Cubie or on Wi-Fi. The owner was told of
+this setup on 2026-11-28 and did not object. His explicit yes is still open.
+
+The three lines are in section 3.3: `RC5_OPTION` 165, `RC7_OPTION` 0,
+`DISARM_DELAY` 10. The motor emergency stop on channel 7 (`RC7_OPTION` 31,
+brief 3.11) is gone. All of this section is from the pinned SITL. Nothing
+here is Measured on the vehicle.
+
+### 12.1 What the FC does
+
+"Low" is the switch at "disarmed" (about 1000 us). "High" is the switch at
+"armed" (about 2000 us).
+
+| Switch and state | What the FC does | Message |
+| --- | --- | --- |
+| Low, disarmed | It refuses each arm: a MAVLink arm (from the Cubie or a ground station) and the yaw stick | `Arm: Motors Emergency Stopped` |
+| Low to high in ALT_HOLD, disarmed | It arms 0.2 s later. The motors turn at idle 2 s after that | `Arming motors` |
+| Low to high in GUIDED or RTL, disarmed | It does not arm. The stop is released: a MAVLink arm then passes | `Arm: Guided mode not armable`, `Arm: RTL mode not armable` |
+| High when the FC gets power | It does not arm, and the stop is active. No arm passes until the switch goes low one time | `PreArm: Motors Emergency Stopped` |
+| High to low, armed, in any mode, on the ground or in flight | The motor outputs go to the stop value 0.2 to 0.3 s after the FC reads the channel. The FC stays armed. The mode does not change | None |
+| The switch stays low | The FC disarms 5.0 s after the stop (half of `DISARM_DELAY`). On the ground the time since arming counts: after more than 5 s armed on the ground, it disarms at once | `Disarming motors` |
+| Back to high before the FC has disarmed | The motor outputs come back 0.24 s later, in flight too | None |
+| Back to high after the FC has disarmed in flight | The switch does not arm, in GUIDED and in ALT_HOLD with the throttle stick at centre. The vehicle falls to the ground (section 12.4) | `Arm: Guided mode not armable`, `Arm: Throttle (RC3) is not neutral` |
+| High, armed on the ground, throttle low | The FC disarms 10 s after arming (`DISARM_DELAY`), in ALT_HOLD and in GUIDED | `Disarming motors` |
+| High, in flight | No automatic disarm (30 s hover in GUIDED and in ALT_HOLD) | None |
+| Radio failsafe is active (section 3.6) | The FC does not read the switch. When the radio link comes back, the switch position at that moment acts | `Radio Failsafe` |
+
+A forced MAVLink arm (the Mission Planner "force arm") passes with the
+switch low. The motor outputs stay at the stop value, and the FC disarms by
+itself after 5 s. The Cubie never sends a forced arm.
+
+The yaw stick (`ARMING_RUDDER` 2) still arms and disarms while the switch is
+high.
+
+### 12.2 The pilot's procedure
+
+The arm switch is a 2-position switch. It is not a momentary switch. Put it
+where a finger cannot move it by accident: switch low in flight stops the
+motors, and the vehicle falls.
+
+**Before power.** Transmitter on. Arm switch low. Mode switch at ALT_HOLD.
+Throttle low. Then connect the battery. If the FC gets power while the
+switch is high, it shows `PreArm: Motors Emergency Stopped`: set the switch
+low, then continue.
+
+**Manual flight (ALT_HOLD).**
+
+1. Arm switch high. The FC arms. The motors turn at idle after 2 s.
+2. Fly. If the vehicle stays on the ground with low throttle for 10 s, the
+   FC disarms: set the switch low, then high.
+3. After the landing: arm switch low.
+
+**Autonomous flight (GUIDED).** The mission arms the vehicle by itself when
+the pilot moves the mode switch into GUIDED (T03, [M12]). The FC accepts
+that arm only when the stop is released. The transmitter cannot arm in
+GUIDED. The order below is the one that flew in the SITL closed loop
+(section 12.4). It needs a GPS position: without one the FC refuses RTL and
+GUIDED, the mode stays ALT_HOLD, and the arm switch arms the vehicle.
+
+1. Mode switch to RTL (high). Make sure that the FC shows RTL.
+2. Arm switch high. The FC shows `Arm: RTL mode not armable`. That is
+   correct: the FC is not armed, and the stop is released.
+3. Mode switch to ALT_HOLD (low). The FC stays disarmed.
+4. Prime the trial on the page.
+5. Mode switch to GUIDED (centre). The mission arms and takes off.
+
+Do not use these orders:
+
+| Order | What happens |
+| --- | --- |
+| Arm switch low, then the mode switch into GUIDED | The mission goes to `LAUNCH` and asks for the arm one time. The FC refuses it. The mission does not ask again and stays in `LAUNCH` (E1-F11). Switch high after that does not arm the FC. How the pilot best leaves this state was not tested |
+| Arm switch high in ALT_HOLD, then prime | The FC is armed, so the page refuses the prime (`rejected_state`, T01) |
+| Prime, then arm switch high in ALT_HOLD, then the mode switch into GUIDED | The FC is armed on the ground. The mission waits (T03 needs a disarmed vehicle). After 10 s the FC disarms. Then the mission arms and takes off by itself, with no new action from the pilot |
+
+**Emergency.** Arm switch low, in any mode. The FC stops the motors 0.2 to
+0.3 s after it reads the switch (SITL), and the vehicle falls. Leave the
+switch low. If the stop was a mistake, switch high again before 5 s have
+passed: the motors start again. In the SITL run a stop of 1 s at 40 m cost
+21 m of height.
+
+**Lost radio link.** The FC flies RTL by itself. Do not move the arm switch
+during the link loss, unless the vehicle must fall when the link comes back:
+the FC acts on the switch position at the moment the link returns.
+
+The mode switch stays the normal abort (RTL, [M11]). The arm switch is the
+last resort.
+
+### 12.3 Check of the switch before each flight
+
+Do this on the ground, with the propellers on and nobody near the vehicle.
+
+1. Arm switch low before the battery is connected.
+2. Mode switch at ALT_HOLD. Arm switch high: the motors turn at idle.
+3. Arm switch low: the motors stop at once. Wait for the disarm (5 s or
+   less).
+4. If the motors do not stop at once, do not fly.
+
+### 12.4 SITL results (simulated, Provisional)
+
+Pinned SITL 4.7.0, `copter.parm`, the default quad, speedup 2, 2026-11-28.
+Each case has 2 runs, and the 2 runs agree unless the table says something
+different. The defaults file had these baseline lines: `RC5_OPTION`,
+`RC6_OPTION`, `RC7_OPTION`, `RC8_OPTION`, `DISARM_DELAY`, `ARMING_RUDDER`,
+`FLTMODE_CH`, `FLTMODE1` to `FLTMODE6`, `GUID_TIMEOUT`, `GUID_OPTIONS`,
+`ARMING_SKIPCHK`, `FS_THR_ENABLE`, `FS_THR_VALUE`, `RC_FS_TIMEOUT`. The radio
+was `RC_CHANNELS_OVERRIDE` from system 255 on SERIAL0, as in B-F46. Times
+are FC time, from `RC_CHANNELS` (the FC reads the channel) to
+`SERVO_OUTPUT_RAW` (motor outputs), both at 50 Hz. The time between the
+transmitter and the FC is not in these numbers. The scratch scripts are not
+in the repo. `test_f_emergency_stop.py` keeps one flight as a SITL test,
+with the arm that fc_link itself writes. It passed 2 times, and it failed
+1 time on purpose, with `RC5_OPTION` 0 in the file.
+
+| Case | Result |
+| --- | --- |
+| Switch low, ALT_HOLD and GUIDED: MAVLink arm | Refused: `COMMAND_ACK` result 4 (failed), `Arm: Motors Emergency Stopped` |
+| Switch low, ALT_HOLD: yaw stick held right for 4 s | Refused, the same message |
+| Switch low, GUIDED: forced MAVLink arm | Accepted. Motor outputs stay at 1000 us. `Disarming motors` 5.0 s later |
+| Low to high in GUIDED | `Arm: Guided mode not armable`, not armed. A MAVLink arm then passes (result 0) |
+| Low to high in RTL, then the mode switch to ALT_HOLD | `Arm: RTL mode not armable`, not armed in RTL, and not armed after the mode change. In GUIDED a MAVLink arm then passes |
+| Low to high in ALT_HOLD | `Arming motors` 0.2 s after the FC reads the channel. Motor outputs at idle (1100 us) 2.0 s later |
+| High at FC start | `PreArm: Motors Emergency Stopped`, repeated each 30 s. MAVLink arm refused in ALT_HOLD and in GUIDED. After low, then high in GUIDED: a MAVLink arm passes |
+| Armed on the ground, throttle low, switch high | `Disarming motors` 9.9 s after arming, in ALT_HOLD and in GUIDED, and after a change from ALT_HOLD to GUIDED while armed |
+| GUIDED hover at 10 m for 30 s, throttle stick low | Stays armed, no message |
+| ALT_HOLD hover at 10 m for 30 s | Stays armed, no message |
+| Switch low in the GUIDED hover at 10 m | Motor outputs at 1000 us 0.22 to 0.26 s after the FC reads the channel. Still armed, still GUIDED. On the ground 1.8 s after the switch, at 11.8 m/s. `Disarming motors` 5.0 s after the stop |
+| Switch low in the ALT_HOLD hover at 10 m | The same: 0.22 to 0.26 s, `Disarming motors` 5.0 s after the stop |
+| Switch low for 1.0 s in a GUIDED hover at 40 m, then high | Motor outputs back 0.24 s after the FC reads the channel high. The vehicle fell to 18.9 m (21 m lost, 12 m/s down), then climbed back to 40 m in GUIDED. Still armed |
+| Switch low in a GUIDED hover at 160 m, high again after the disarm | `Disarming motors` 5.0 s after the stop, at 95 m in the fall. Switch high: `Arm: Guided mode not armable`, not armed. A MAVLink arm from the ground station then passed in the fall (`Arming motors`), but the motor outputs came only to idle 2.0 s later and the vehicle hit the ground at 16.7 m/s |
+| The same in ALT_HOLD, throttle stick at centre | `Disarming motors` 5.0 s after the stop. Switch high: `Arm: Throttle (RC3) is not neutral`, not armed. The vehicle hit the ground. Not tested: the throttle stick low |
+| Armed on the ground for 6 s, then switch low | Motor outputs stop and `Disarming motors` at the same time, 0.2 to 0.3 s after the FC reads the channel |
+| Armed on the ground for 3 s, then switch low | Motor outputs stop after 0.22 to 0.26 s. `Disarming motors` 5 s after arming |
+| Armed on the ground in GUIDED: switch low for 1 s, then high | Motor outputs stop, then come back to idle. Still armed |
+| Switch high, ALT_HOLD: yaw stick left, then right | Disarms, then arms: the yaw stick still works |
+| A MAVLink arm when the FC is armed | Accepted (result 0), no message |
+| GUIDED hover at 20 m: throttle channel at 900 us (radio failsafe), then switch low | `Radio Failsafe`, RTL. The switch does nothing for the 4 s of the failsafe: the motors run. When the throttle channel goes back to 1000 us with the switch still low: `Radio Failsafe Cleared`, and the motor outputs stop 0.3 s later |
+
+With the companion-loss lines of section 11 also in the defaults file
+(`FS_GCS_ENABLE` 1, `MAV_GCS_SYSID` 1, `FS_OPTIONS` 16), a heartbeat
+stand-in on SERIAL1 as system 1, and the radio on SITL's own RC input port
+(not MAVLink):
+
+| Case | Result |
+| --- | --- |
+| GUIDED hover at 20 m, the companion heartbeat runs, switch low | Motor outputs stop 0.28 to 0.32 s after the FC reads the channel. `Disarming motors` 5.0 s after the stop. No failsafe message |
+| GUIDED hover at 20 m, the heartbeat stops, then switch low in RTL | `GCS Failsafe` and RTL 3.0 s after the last heartbeat. Then the switch: motor outputs stop after 0.20 to 0.24 s, in RTL |
+| Disarmed, `GCS Failsafe` on, low to high in ALT_HOLD | Not armed: `Arm: GCS failsafe on`. After the heartbeat is back (`GCS Failsafe Cleared`), low to high arms |
+| Armed on the ground from the switch, the heartbeat stops | `GCS Failsafe - Disarming` 3.0 s later |
+| An `RC_CHANNELS_OVERRIDE` of channel 5 to 2000 us from system 255, radio switch low | Ignored. Channel 5 stays at 1000 us |
+| The same override from system 1 (the Cubie's system ID) | Accepted. Channel 5 reads 2000 us and the FC arms in ALT_HOLD. 3 s after the last override the channel is back at 1000 us (point 3 of 12.6) |
+| The same override from system 1, with `RC_OPTIONS` 8738 in the defaults file (bit 1 added: ignore MAVLink overrides) | Ignored. Channel 5 stays at 1000 us and the FC does not arm. The radio switch still arms. The overrides still count as a sign of life from system 1 |
+| The heartbeat stops, but overrides from system 1 continue (8 s) | No failsafe. `GCS Failsafe` comes 2.9 s after the last override |
+| The radio played by overrides from system 1: GUIDED hover, the heartbeat stops for 10 s | No failsafe and no RTL: the overrides hold it off. The stop then acts as before (0.20 to 0.24 s) |
+
+So a SITL test that has the companion-loss lines must not play the radio
+with `RC_CHANNELS_OVERRIDE`. From system 255 the FC ignores it. From
+system 1 the FC takes it for the companion: the failsafe can then not
+start. SITL's RC input port (UDP 5501 + 10 times the instance number, 16
+values of 2 bytes) is a receiver input and has neither problem.
+
+One closed-loop harness flight with the three lines (S1, probe seed
+3803085710, speedup 2, 1 job): pass, landed, the recording replays. The
+committed harness cannot fly it, because its pilot uses channel 5 as the
+mode switch. A scratch script put the mode switch on channel 6 and the arm
+switch on channel 5 for that run, with the order of section 12.2. The same
+script gave the three "do not use" results of section 12.2 (1 run each).
+Contract finding B-F58 has the detail and says what the harness needs.
+
+### 12.5 Bench check (propellers off)
+
+Do this after step 6 of section 7, and again with motor power after step 9
+if the owner chooses to power the motors. Mission Planner is on USB, and
+its Messages tab is open.
+
+1. Read the lines back: `RC5_OPTION` 165, `RC7_OPTION` 0, `DISARM_DELAY`
+   10. Then look at each `RCn_OPTION` from 1 to 16: none is 31, 41, 153,
+   154 or a second 165.
+2. Radio Calibration screen: channel 5 shows about 1000 us at "disarmed"
+   and about 2000 us at "armed". No other switch moves it.
+3. Switch low. Try to arm from Mission Planner: the FC must refuse with
+   `Arm: Motors Emergency Stopped`. Try the yaw stick: the same.
+4. ALT_HOLD, switch high: `Arming motors`. Leave it: `Disarming motors`
+   after 10 s. Set the switch low.
+5. Switch high again. With motor power, increase the throttle a little so
+   that the motors turn. Switch low: the motors must stop at once, and
+   `Disarming motors` must come 5 s or less after it. Measure both times.
+   Record how the AM32 ESC stops the motors (brake or free run).
+6. Arm again, switch low, then high again after 1 s: the motors start
+   again. The pilot must know this.
+7. Arm again. Set the transmitter to off with the switch high. The FC must
+   show `Radio Failsafe`. Look at channel 5 during the loss: it must not
+   go to 1000 us, and the motors must not stop. If channel 5 goes low on a
+   link loss, the vehicle would fall instead of RTL: find the receiver
+   setting that makes it send nothing on a link loss, and do this step
+   again. Set the transmitter to on with the switch high.
+8. Power the FC with the switch high: `PreArm: Motors Emergency Stopped`
+   must show. Set the switch low: the message must go away.
+9. With a GPS position: mode switch to GUIDED, then switch high. The FC
+   must show `Arm: Guided mode not armable` and must not arm. The same in
+   RTL (`Arm: RTL mode not armable`).
+10. Look at what the ExpressLRS transmitter module does when channel 5 is
+    high (it takes channel 5 as its own "armed" state). Record anything
+    that changes the link.
+
+SITL cannot show these, so the bench is the first evidence: the real
+channel values of the transmitter, the time from the switch to the FC, the
+receiver's output on a link loss, the ESC and the motors.
+
+### 12.6 Open points for the owner
+
+1. **The explicit yes.** B-D10 is Provisional. The owner did not object on
+   2026-11-28. He has not said yes.
+2. **The launch order for an autonomous flight is not simple** (section
+   12.2). The mission asks for the arm one time, and the FC refuses it
+   while the stop is active. Two wrong orders end in a trial that cannot
+   start, and one ends in a launch 10 s late with no new action. A possible
+   change in the mission: it asks for the arm again while it waits in
+   `LAUNCH` (E1-F11). Then "mode switch to GUIDED, then arm switch high"
+   is the launch, and the arm switch is the last step. That is a contract
+   change (T03, [M12]) and needs its own decision.
+3. **A MAVLink device with system ID 1 can move the arm switch.** With
+   `MAV_GCS_SYSID` 1 (B-D5) the FC accepts `RC_CHANNELS_OVERRIDE` from
+   system 1, which is the Cubie's ID. An override of channel 5 arms the
+   vehicle in ALT_HOLD, and it can hold the channel high against the
+   pilot's switch. The companion software has no code that sends an
+   override ([F7]). `RC_OPTIONS` bit 1 ("Ignore MAVLink Overrides", value
+   2; the file would hold 8738) closes this in the FC: in SITL the FC then
+   ignored the override, and the radio switch still armed (2 runs). The
+   line is not set: it is outside B-D10.
+4. **Channel 7.** B-F46 names `RC7_OPTION` 81 (Disarm) as a second choice.
+   The file holds 0. Option 81 is not tested.
+5. **The yaw stick.** `ARMING_RUDDER` 2 stays. The yaw stick arms and
+   disarms while the switch is high. With `ARMING_RUDDER` 0 the switch is
+   the only way to arm from the transmitter.
+6. **A stop in flight ends in a fall.** After 5 s the FC is disarmed and
+   the switch does not arm it again in the fall. Before 5 s the motors
+   start again, but a stop of 1 s cost 21 m in SITL. The search altitude is
+   10 m.
+7. **The stop does not act during a radio failsafe.** The vehicle flies
+   RTL. The switch position acts again when the link comes back.
