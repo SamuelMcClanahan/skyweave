@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import logging
 import math
 from typing import Any
 
@@ -1434,8 +1435,9 @@ def _check(
     att: Attitude | None = LEVEL_NORTH,
     cfg: TauConfig = TAU,
     guidance: GuidanceConfig = CFG,
+    cam: CameraModel = CAM,
 ) -> tuple[TauCheck, Any]:
-    check = TauCheck(CAM, guidance, cfg)
+    check = TauCheck(cam, guidance, cfg)
     trial = PrimeParams(trial_type=TrialType.STANDOFF, target_width_m=width_m)
     return check, check.on_track(pkt, _view(state, trial, engaged=engaged), v_ned, att)
 
@@ -1558,6 +1560,63 @@ def test_g2a_e2a5f14_ratio_is_depth_over_axis_speed_for_an_off_center_box() -> N
     assert sample.rho == pytest.approx(1.0, abs=TOL)
 
 
+def test_g2a_e2a5f20_the_closing_speed_is_along_the_axis_of_the_configured_mount() -> None:
+    """[G2a], [C3], V-D1, E2-D2 (finding E2a5-F20): the optical axis of the
+    check is that of the configured mount, not the body's forward axis.
+    Every other check test uses the c3_forward mount, where the two are the
+    same.
+
+    Hand, with the cone_up mount (optical axis along body -z) and the E1
+    lens (f = 1000 px): for a level vehicle the axis points straight up,
+    (0, 0, -1) in NED. A centered box 200 px wide that grows at 100 px/s
+    has tau = 2.0 s and, for W = 1 m, a depth of 5.0 m.
+    - Climbing at 2.5 m/s, velocity (0, 0, -2.5): v_c = 2.5 m/s, rho = 1.0.
+    - Flying north at 2.5 m/s, velocity (2.5, 0, 0): across the axis,
+      v_c = 0, not checked.
+    - Pitched 30 deg nose up, the axis tilts back to (-0.5, 0, -0.866):
+      climbing at 2.5 m/s gives v_c = 2.5 cos(30 deg) = 2.165 m/s.
+    With c3_forward the first two are the other way round."""
+    cone = CameraModel.named(mount="cone_up")
+    assert cone.f_px == F and cone.r_body_cam[2] == (0.0, 0.0, -1.0)
+    up, north = (0.0, 0.0, -V_CLOSE), (V_CLOSE, 0.0, 0.0)
+    check, sample = _check(_tau_pkt(), v_ned=up, cam=cone)
+    assert sample is not None and check.checked == 1
+    assert (sample.v_close, sample.z_m, sample.tau_s) == (2.5, 5.0, 2.0)
+    assert sample.rho == pytest.approx(1.0, abs=TOL)
+    check, sample = _check(_tau_pkt(), v_ned=north, cam=cone)
+    assert sample is None and check.checked == 0
+    check, sample = _check(_tau_pkt(), v_ned=up, cam=cone, att=_att(1000, pitch=30.0 * DEG))
+    assert sample is not None
+    assert sample.v_close == pytest.approx(2.5 * math.cos(30.0 * DEG), abs=TOL)
+
+    check, sample = _check(_tau_pkt(), v_ned=up)  # c3_forward: up is across the axis
+    assert sample is None
+    check, sample = _check(_tau_pkt(), v_ned=north)
+    assert sample is not None and sample.v_close == 2.5
+
+
+def test_g2a_e2a5f20_depth_from_the_undistorted_width_and_tau_from_the_raw_one() -> None:
+    """[G2a], [G2], [G1], V-D11 (findings E2a5-F11 a, E2a5-F20): with a
+    distorted lens the check takes the depth from the undistorted width, as
+    [G2] does, and tau from the raw w and dw, as [G2a] says.
+
+    The E2a-2 placeholder lens (k1 = -0.3) and a box 200 px wide, 300 px
+    right of the image center, growing at 100 px/s. tau is 200 / 100 =
+    2.0 s exactly, from the raw numbers. The depth is the [G2] function's
+    own output for that packet (the system's own number, pinned by the
+    V-D11 tests): about 4.55 m, more than 5 % under the 5.0 m that the raw
+    width would give, because barrel distortion shrinks the box in the raw
+    image. rho is that depth over 2.5 m/s times 2.0 s."""
+    lens = CameraModel.named(dist=(-0.3, 0.0, 0.0, 0.0, 0.0))
+    pkt = _tau_pkt(u=CX + 300.0)
+    z, _, source = size_range(pkt, lens, 1.0, CFG)
+    assert source is RangeSource.SIZE and z < 0.95 * (F * 1.0 / pkt.w)
+    check, sample = _check(pkt, cam=lens)
+    assert sample is not None and check.checked == 1
+    assert (sample.tau_s, sample.v_close, sample.z_m) == (2.0, 2.5, z)
+    assert sample.rho == pytest.approx(z / 5.0, abs=TOL)
+
+
 @pytest.mark.parametrize(
     ("lens", "width_m", "east_m"),
     [("e1_f1000", 1.0, 3.0), ("hfov100", 0.3, 5.6)],
@@ -1620,6 +1679,28 @@ def test_g2a_e2a5f13_a_product_that_underflows_is_skipped_not_divided_by() -> No
     assert sample is None and (check.checked, check.mismatch, check.last) == (0, 0, None)
 
 
+class _KeepingCheck(TauCheck):
+    """The real check; it also keeps every sample it returns."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.samples: list[Any] = []
+
+    def on_track(self, *args: Any) -> Any:
+        sample = super().on_track(*args)
+        if sample is not None:
+            self.samples.append(sample)
+        return sample
+
+
+T_TURN = 6_000  # board ms at which a turning approach starts to yaw
+
+
+def _turn_yaw(t_ms: int, yaw_rate_dps: float) -> float:
+    """The yaw (rad) of a vehicle that turns right at ``yaw_rate_dps`` from ``T_TURN``."""
+    return yaw_rate_dps * DEG * max(0, t_ms - T_TURN) / 1000.0
+
+
 class _RaisingCheck(TauCheck):
     """A check that fails on every packet (E2a5-F13)."""
 
@@ -1636,6 +1717,7 @@ def _closed_loop_approach(
     t_end: int = 8_200,
     seed: int = 20261128,
     check_cls: type[TauCheck] = TauCheck,
+    yaw_rate_dps: float = 0.0,
 ) -> tuple[CompanionCore, list[str], list[CoreOutput]]:
     """One trial through the real core (tracker, mission, guidance, the [G2a]
     check) while the vehicle flies north at a constant 2.5 m/s at a static
@@ -1657,7 +1739,9 @@ def _closed_loop_approach(
     short of it; its box fills 0.4 of the frame 1.3 m out (near 8900), so it
     commits ([G4]) and flies the first part of the terminal segment. ``check_cls``
     and ``tau_cfg`` replace the core's [G2a] check; ``seed`` is the camera's
-    noise seed."""
+    noise seed. With ``yaw_rate_dps`` the vehicle also turns right at that
+    rate from 6000 on (``_turn_yaw``), still moving north: its ATTITUDE
+    frames and the camera's truth carry the same yaw."""
     buf = io.StringIO()
     core = CompanionCore(CoreConfig().with_tracker(1_000), recorder=Recorder(buf), t_start_ms=1_000)
     if tau_cfg is not None or check_cls is not TauCheck:
@@ -1675,7 +1759,8 @@ def _closed_loop_approach(
 
     def fc_frames(t: int) -> None:
         flying = core.mission.state not in (None, S.PRIMED)
-        msgs = [FC.attitude_encode(t + FC_BOOT_MS, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
+        yaw = _turn_yaw(t, yaw_rate_dps)
+        msgs = [FC.attitude_encode(t + FC_BOOT_MS, 0.0, 0.0, yaw, 0.0, 0.0, 0.0)]
         if t % 100 == 0:
             base = mavlink2.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
             if flying:
@@ -1717,7 +1802,8 @@ def _closed_loop_approach(
     k = 0
     while sim.capture_time(k) < t_end - 100:
         t_cap = sim.capture_time(k)
-        frame = sim.capture(k, Pose(pos_ned=(north(t_cap), 0.0, -10.0)), [balloon])
+        pose = Pose(pos_ned=(north(t_cap), 0.0, -10.0), yaw=_turn_yaw(t_cap, yaw_rate_dps))
+        frame = sim.capture(k, pose, [balloon])
         events.append(
             (frame.t_deliver_ms, 3, lambda t, det=frame.packet: core.on_detection(det, t))
         )
@@ -1730,7 +1816,7 @@ def _closed_loop_approach(
     return core, buf.getvalue().splitlines(), outputs
 
 
-def test_g2a_e2a5f13_a_failing_check_drops_no_output() -> None:
+def test_g2a_e2a5f13_a_failing_check_drops_no_output(caplog: pytest.LogCaptureFixture) -> None:
     """[G2a], [R3], [C10], E2a5-F13: the check is a log and cannot drop an
     output. A touch trial through the real core, flown to its commit and
     into the terminal segment, is run twice: as it is, and with a check that
@@ -1743,12 +1829,22 @@ def test_g2a_e2a5f13_a_failing_check_drops_no_output() -> None:
     still returns its track packet, the tone request TOUCH and the mission
     state with the commit event. The core counted one failure per track
     packet (tau_errors) and none in the sound run. The failing run's
-    recording replays exactly: a caught failure touches no recorded stream."""
+    recording replays exactly: a caught failure touches no recorded stream.
+
+    The core logs the first failure only ([G2a], E2a5-F20): over the more
+    than 300 failures of the failing run its logger gets one record, an
+    error with the traceback of the injected exception. The sound run logs
+    nothing."""
     touch = {"trial_type": TrialType.TOUCH, "t_end": 9_200}
-    ok_core, ok_lines, ok_out = _closed_loop_approach(1.0, CLEAN, **touch)
-    bad_core, bad_lines, bad_out = _closed_loop_approach(
-        1.0, CLEAN, check_cls=_RaisingCheck, **touch
-    )
+    with caplog.at_level(logging.DEBUG, logger="skyweave2.drone.core"):
+        ok_core, ok_lines, ok_out = _closed_loop_approach(1.0, CLEAN, **touch)
+        assert [r for r in caplog.records if r.name == "skyweave2.drone.core"] == []
+        bad_core, bad_lines, bad_out = _closed_loop_approach(
+            1.0, CLEAN, check_cls=_RaisingCheck, **touch
+        )
+    (record,) = [r for r in caplog.records if r.name == "skyweave2.drone.core"]
+    assert record.levelno == logging.ERROR and record.exc_info is not None
+    assert isinstance(record.exc_info[1], RuntimeError)
     assert bad_out == ok_out and bad_lines == ok_lines
     n_tracks = sum(len(o.tracks) for o in ok_out)
     assert n_tracks > 300 and (ok_core.tau_errors, bad_core.tau_errors) == (0, n_tracks)
@@ -1885,3 +1981,40 @@ def test_g2a_the_check_changes_no_output_and_can_be_made_again_from_the_recordin
     assert live.mission.state is S.TOUCH
 
     assert _replayed_check(lines).tau.counters() == live.tau.counters()
+
+
+def test_g2a_e2a5f20_the_axis_is_the_one_at_t_cap_not_at_the_input_stamp() -> None:
+    """[G2a], [G1], [C10] (finding E2a5-F20): the core gives the check the
+    attitude sample for the packet's t_cap, not the attitude at the stamp of
+    the input. Every other run through the core has a constant attitude,
+    where the two are the same.
+
+    The closed-loop approach with a vehicle that keeps flying north at
+    2.5 m/s and, from 6000 on, yaws right at 15 deg/s (noise-free boxes; the
+    FC's ATTITUDE frames and the camera's truth carry the same yaw). The
+    optical axis is level and points along the yaw, so the speed along it is
+    2.5 cos(yaw) m/s. For every checked packet the sample's closing speed is
+    that number with the scripted yaw at the packet's t_cap, within
+    1e-5 m/s (the yaw is linear in time, so the [G1] interpolation between
+    two 50 Hz samples is exact).
+
+    A detection reaches the core 28 ms after its capture, and the newest
+    ATTITUDE sample is then 8 to 28 ms newer than t_cap. The yaw 8 ms later
+    gives a closing speed that differs by more than 1e-4 m/s, ten times the
+    tolerance, on more than 60 of the checked packets: an axis taken at the
+    input stamp fails on each of them."""
+    rate = 15.0
+    core, _, _ = _closed_loop_approach(1.0, CLEAN, check_cls=_KeepingCheck, yaw_rate_dps=rate)
+    assert isinstance(core.tau, _KeepingCheck) and core.tau_errors == 0
+    samples = core.tau.samples
+    assert len(samples) == core.tau.checked >= 100
+
+    def along_axis(t_ms: int) -> float:
+        return V_CLOSE * math.cos(_turn_yaw(t_ms, rate))
+
+    decided = 0
+    for sample in samples:
+        assert sample.v_close == pytest.approx(along_axis(sample.t_cap), abs=1e-5)
+        decided += abs(along_axis(sample.t_cap + 8) - along_axis(sample.t_cap)) > 1e-4
+    assert decided > 60
+    assert _turn_yaw(samples[-1].t_cap, rate) > 25.0 * DEG
