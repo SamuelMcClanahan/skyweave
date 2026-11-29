@@ -1,22 +1,29 @@
-"""F series: the emergency stop on the radio arm switch (decision B-D10,
-DRONE_CONTRACTS_D0.md §11.4; findings B-F46 and B-F55 to B-F59).
+"""F series: the pilot's emergency stop in two stages (decisions B-D10 and B-D12,
+DRONE_CONTRACTS_D0.md §11.4; findings B-F46, B-F55 to B-F59 and B-F65 to B-F74).
 
-The setting lives in the FC parameter baseline (``v2/deploy/fc/skyweave_cone_x.param``):
-``RC5_OPTION 165`` (Arm / Emergency Motor Stop), ``RC7_OPTION 0`` and ``DISARM_DELAY 10``.
-Nothing in fc_link changes, and nothing here writes a parameter: the SITL test gives the
+The setting lives in the FC parameter baseline (``v2/deploy/fc/skyweave_cone_x.param``).
+Stage 1 (B-D12): ``RC7_OPTION 18`` (LAND Mode), with ``FS_OPTIONS 24`` and
+``PILOT_THR_BHV 0`` so that a failsafe or a stick does not end the landing. Stage 2
+(B-D10): ``RC5_OPTION 165`` (Arm / Emergency Motor Stop) and ``DISARM_DELAY 10``.
+Nothing in fc_link changes, and nothing here writes a parameter: the SITL tests give the
 lines to SITL in its launch defaults file ([F1]).
 
-Fast tier: lint rules R07 and R08 of ``check_params.py`` discriminate. Each fails on the
-values the baseline had before B-D10 and on near misses, and on nothing else.
+Fast tier: lint rules R07, R08, R11, R21 and R22 of ``check_params.py`` discriminate.
+Each fails on the values the baseline had before its decision and on near misses, and on
+nothing else.
 
-Slow tier (pinned ArduCopter 4.7.0 SITL): with the switch low the FC refuses the arm that
-fc_link itself writes ([M12]); with the switch high it accepts it; switch low in a hover
-stops the motors, and the FC then disarms by itself after half of ``DISARM_DELAY``.
+Slow tier (pinned ArduCopter 4.7.0 SITL). Stage 2: with the arm switch low the FC refuses
+the arm that fc_link itself writes ([M12]); with the switch high it accepts it; switch low
+in a hover stops the motors, and the FC then disarms by itself after half of
+``DISARM_DELAY``. Stage 1: the LAND switch in a GUIDED hover gives LAND; the landing
+continues when fc_link's heartbeat stops; the FC disarms by itself on the ground.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import socket
+import struct
 import sys
 import time
 from collections.abc import Callable
@@ -35,7 +42,18 @@ FC_DIR = Path(__file__).resolve().parents[2] / "deploy" / "fc"
 BASELINE = FC_DIR / "skyweave_cone_x.param"
 
 SWITCH_LINES = ("RC5_OPTION", "RC7_OPTION", "DISARM_DELAY")
-"""The baseline lines B-D10 set."""
+"""The baseline lines B-D10 set. B-D12 changes the value of ``RC7_OPTION``."""
+
+STAGE1_LINES = (
+    "PILOT_THR_BHV",
+    "FS_GCS_ENABLE",
+    "FS_GCS_TIMEOUT",
+    "MAV_GCS_SYSID",
+    "MAV_GCS_SYSID_HI",
+    "FS_OPTIONS",
+)
+"""The other lines the stage 1 SITL test loads: the companion-loss lines of B-D5 with the
+``FS_OPTIONS`` value of B-D12, and the throttle-stick line."""
 
 RADIO_LINES = (
     "FLTMODE_CH",
@@ -55,7 +73,10 @@ mode switch on channel 5; the baseline has it on channel 6, and channel 5 is the
 switch."""
 
 ARM_SWITCH_CHANNEL = 5
+MODE_SWITCH_CHANNEL = 6
+LAND_SWITCH_CHANNEL = 7
 SWITCH_LOW_PWM, SWITCH_HIGH_PWM = 1000, 2000
+MODE_GUIDED_PWM = 1500  # the centre slot of the baseline's mode switch (lint rule R04)
 EKF_GPS_TIMEOUT_S = 90.0
 PROOF_TIMEOUT_S = 20.0
 
@@ -75,40 +96,75 @@ def _check_params() -> ModuleType:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("change", "rule"),
-    [
-        # R07: the values before B-D10, one at a time and together.
-        ({"RC5_OPTION": 0.0}, "R07"),  # no arm switch, so no stop
-        ({"RC7_OPTION": 31.0}, "R07"),  # the old stop: it clears a stop that 165 set (B-F46)
-        ({"DISARM_DELAY": None}, "R07"),  # not in the file: an old value on the FC stays
-        ({"RC5_OPTION": 0.0, "RC7_OPTION": 31.0, "DISARM_DELAY": None}, "R07"),
-        # R07: near misses.
-        ({"RC5_OPTION": 153.0}, "R07"),  # ArmDisarm: a MAVLink arm passes with the switch low
-        ({"RC5_OPTION": 31.0}, "R07"),  # a stop that arms nothing and does not disarm
-        ({"RC7_OPTION": None}, "R07"),  # not in the file: an old 31 on the FC stays
-        ({"RC9_OPTION": 31.0}, "R07"),  # option 31 on any channel shares the stop flag
-        ({"DISARM_DELAY": 0.0}, "R07"),  # the FC never disarms by itself
-        ({"DISARM_DELAY": 9.0}, "R07"),
-        ({"DISARM_DELAY": 11.0}, "R07"),
-        # R08: a second switch that arms, and transmitter arming in GUIDED.
-        ({"RC9_OPTION": 165.0}, "R08"),
-        ({"RC9_OPTION": 153.0}, "R08"),
-        ({"RC9_OPTION": 154.0}, "R08"),
-        ({"RC9_OPTION": 41.0}, "R08"),
-        ({"GUID_OPTIONS": 1.0}, "R08"),
-    ],
-)
-def test_bd10_lint_rules_discriminate(change: dict[str, float | None], rule: str) -> None:
-    """B-D10 (R07, R08): the baseline holds every lint rule, and each wrong switch value
-    fails exactly its own rule. ``None`` takes the line out of the file."""
+def _failing_rules(change: dict[str, float | None]) -> list[str]:
+    """The lint rules that fail on the baseline with ``change`` applied. ``None`` takes the
+    line out of the file. The baseline itself must hold every rule."""
     module = _check_params()
     good = module.parse_param_file(BASELINE)
     assert [rid for rid, _, fn in module.RULES if fn(good) is not None] == []
     bad = {**good, **{k: v for k, v in change.items() if v is not None}}
     for name in (k for k, v in change.items() if v is None):
         del bad[name]
-    assert [rid for rid, _, fn in module.RULES if fn(bad) is not None] == [rule]
+    return [rid for rid, _, fn in module.RULES if fn(bad) is not None]
+
+
+@pytest.mark.parametrize(
+    ("change", "rules"),
+    [
+        # R07: the values before B-D10, one at a time and together. Channel 7 is the
+        # stage 1 switch since B-D12, so a wrong value there fails R21 too.
+        ({"RC5_OPTION": 0.0}, ["R07"]),  # no arm switch, so no stop
+        ({"RC7_OPTION": 31.0}, ["R07", "R21"]),  # the old stop: it clears a stop of 165 (B-F46)
+        ({"DISARM_DELAY": None}, ["R07"]),  # not in the file: an old value on the FC stays
+        ({"RC5_OPTION": 0.0, "RC7_OPTION": 31.0, "DISARM_DELAY": None}, ["R07", "R21"]),
+        # R07: near misses.
+        ({"RC5_OPTION": 153.0}, ["R07"]),  # ArmDisarm: a MAVLink arm passes with the switch low
+        ({"RC5_OPTION": 31.0}, ["R07"]),  # a stop that arms nothing and does not disarm
+        ({"RC7_OPTION": None}, ["R21"]),  # not in the file: an old 31 on the FC stays
+        ({"RC9_OPTION": 31.0}, ["R07"]),  # option 31 on any channel shares the stop flag
+        ({"DISARM_DELAY": 0.0}, ["R07"]),  # the FC never disarms by itself
+        ({"DISARM_DELAY": 9.0}, ["R07"]),
+        ({"DISARM_DELAY": 11.0}, ["R07"]),
+        # R08: a second switch that arms, and transmitter arming in GUIDED.
+        ({"RC9_OPTION": 165.0}, ["R08"]),
+        ({"RC9_OPTION": 153.0}, ["R08"]),
+        ({"RC9_OPTION": 154.0}, ["R08"]),
+        ({"RC9_OPTION": 41.0}, ["R08"]),
+        ({"GUID_OPTIONS": 1.0}, ["R08"]),
+    ],
+)
+def test_bd10_lint_rules_discriminate(change: dict[str, float | None], rules: list[str]) -> None:
+    """B-D10 (R07, R08): the baseline holds every lint rule, and each wrong switch value
+    fails exactly its own rules. ``None`` takes the line out of the file."""
+    assert _failing_rules(change) == rules
+
+
+@pytest.mark.parametrize(
+    ("change", "rules"),
+    [
+        # The three values before B-D12, one at a time and together.
+        ({"RC7_OPTION": 0.0}, ["R21"]),  # no stage 1 switch
+        ({"FS_OPTIONS": 16.0}, ["R11"]),  # a failsafe changes a landing into RTL (B-F38, B-F67)
+        ({"PILOT_THR_BHV": None}, ["R22"]),  # not in the file: an old value on the FC stays
+        ({"RC7_OPTION": 0.0, "FS_OPTIONS": 16.0, "PILOT_THR_BHV": None}, ["R11", "R21", "R22"]),
+        # R21: near misses.
+        ({"RC7_OPTION": 4.0}, ["R21"]),  # the RTL option: a mode switch, not a landing
+        ({"RC9_OPTION": 18.0}, ["R21"]),  # a second LAND switch: one cancels the other (B-F66)
+        # R11: near misses around bits 3 and 4.
+        ({"FS_OPTIONS": 8.0}, ["R11"]),  # bit 4 gone: companion loss takes ALT_HOLD (B-F34)
+        ({"FS_OPTIONS": 28.0}, ["R11"]),  # bit 2: a radio failsafe would continue in GUIDED
+        ({"FS_OPTIONS": 56.0}, ["R11"]),  # bit 5: an option nobody chose
+        # R22: bit 1 cancels a landing (B-F72). Bit 0 alone (a sprung throttle stick) is
+        # the owner's choice and fails nothing.
+        ({"PILOT_THR_BHV": 2.0}, ["R22"]),
+        ({"PILOT_THR_BHV": 3.0}, ["R22"]),
+        ({"PILOT_THR_BHV": 1.0}, []),
+    ],
+)
+def test_bd12_lint_rules_discriminate(change: dict[str, float | None], rules: list[str]) -> None:
+    """B-D12 (R11, R21, R22): each wrong stage 1 value fails exactly its own rules, and a
+    value the decision does not touch fails none."""
+    assert _failing_rules(change) == rules
 
 
 # ---------------------------------------------------------------------------
@@ -230,4 +286,127 @@ def test_bd10_sitl_arm_switch_gates_the_companion_arm_and_stops_the_motors_in_fl
         assert "Disarming motors" in pilot.statustext
     finally:
         link.close()
+        sitl.stop()
+
+
+class RcPort:
+    """SITL's own RC input port (UDP 5501 + 10 x instance; 16 values of 2 bytes): a
+    receiver input, no MAVLink. With the companion-loss lines the FC ignores an RC
+    override from system 255 and takes one from system 1 for the companion (B-F59), so
+    a test that has those lines plays the radio here."""
+
+    def __init__(self, instance: int) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._addr = ("127.0.0.1", 5501 + 10 * instance)
+        # Sticks at centre, throttle low; arm, mode, LAND and approve switches low.
+        self.pwm = [1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000] + [1000] * 8
+        self._next_s = 0.0
+
+    def set(self, channel: int, pwm: int) -> None:
+        self.pwm[channel - 1] = pwm
+        self._next_s = 0.0
+
+    def pump(self) -> None:
+        now = time.monotonic()
+        if now >= self._next_s:
+            self._sock.sendto(struct.pack("<16H", *self.pwm), self._addr)
+            self._next_s = now + 0.05
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+@pytest.mark.slow
+@pytest.mark.sitl
+def test_bd12_sitl_stage1_lands_from_guided_and_the_landing_continues_without_the_companion(
+    sitl_paths: SitlPaths, wall_clock: Callable[[], int]
+) -> None:
+    """B-D12: with the baseline's switch, radio and companion-loss lines as SITL defaults
+    and the radio on SITL's own RC input port, (1) the LAND switch high in a GUIDED hover
+    gives LAND; (2) when fc_link's HEARTBEAT then stops, the FC reports
+    "GCS Failsafe - Continuing Landing" and does not go to RTL (B-F38, B-F67); (3) the
+    vehicle goes on down, and (4) the FC disarms by itself on the ground. From the switch
+    to the disarm the FC shows no mode but LAND."""
+    params = _check_params().parse_param_file(BASELINE)
+    lines = {name: params[name] for name in SWITCH_LINES + RADIO_LINES + STAGE1_LINES}
+    timeout_s = params["FS_GCS_TIMEOUT"]
+    sitl = SitlInstance(sitl_paths, instance=free_instance(), extra_params=lines)
+    pilot = sitl.start(timeout_s=60.0)
+    radio = RcPort(sitl.instance)
+    link = FcLink(sitl.companion_endpoint, wall_clock, LinkConfig(real_fc=True))
+    beat = {"on": True, "next_gcs_s": 0.0}
+    modes: list[str | None] = []  # every mode the FC shows, on change
+
+    def pump() -> None:
+        link.poll()
+        radio.pump()
+        if beat["on"]:
+            link.maybe_health()  # the companion HEARTBEAT, on the health beat ([F1] (c))
+        now = time.monotonic()
+        if now >= beat["next_gcs_s"]:
+            pilot.heartbeat()  # a ground station that stays connected, system 255
+            if pilot.armed is not True:  # one request can be lost early in the boot
+                pilot.request_interval(mavlink2.MAVLINK_MSG_ID_HEARTBEAT, 10.0)
+            beat["next_gcs_s"] = now + 1.0
+        if not modes or pilot.mode != modes[-1]:
+            modes.append(pilot.mode)
+
+    def rel_alt() -> float:
+        return link.state.snapshot(wall_clock()).rel_alt_m or 0.0
+
+    def texts(needle: str) -> list[str]:
+        return [s for s in pilot.statustext if needle in s]
+
+    try:
+        link.connect(timeout_s=5.0)
+        ok = pilot.wait_for(
+            lambda: any("is using GPS" in s for s in pilot.statustext), EKF_GPS_TIMEOUT_S, pump
+        )
+        assert ok, f"EKF never used GPS; statustext: {pilot.statustext[-10:]}"
+        radio.set(MODE_SWITCH_CHANNEL, MODE_GUIDED_PWM)  # the pilot's mode switch
+        assert pilot.wait_for(lambda: pilot.mode == "GUIDED", 10, pump), pilot.mode
+        radio.set(ARM_SWITCH_CHANNEL, SWITCH_HIGH_PWM)  # the stop is released; no arm in GUIDED
+        assert pilot.wait_for(lambda: pilot.armed is True, 1.5, pump) is False
+        armed = False
+        for _ in range(10):  # a refused arm (EKF settling) is retried
+            pilot.command(mavlink2.MAV_CMD_COMPONENT_ARM_DISARM, 1.0)
+            pilot.command(mavlink2.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 5.0)
+            armed = pilot.wait_for(lambda: pilot.armed is True, 3, pump)
+            if armed:
+                break
+        assert armed, f"never armed; statustext: {pilot.statustext[-10:]}"
+        assert pilot.wait_for(lambda: rel_alt() >= 4.5, 45, pump), rel_alt()
+        assert pilot.mode == "GUIDED" and texts("Failsafe") == []
+
+        # (1) Stage 1: the LAND switch. The mode changes; the vehicle stays armed.
+        radio.set(LAND_SWITCH_CHANNEL, SWITCH_HIGH_PWM)
+        radio.pump()
+        t_switch = time.monotonic()
+        assert pilot.wait_for(lambda: pilot.mode == "LAND", 2.0, pump), pilot.mode
+        # 0.28 s of FC time in the scratch runs (B-F68); wall time here.
+        assert time.monotonic() - t_switch <= 1.5
+        n_modes = len(modes)
+        assert pilot.armed is True
+
+        # (2) The companion stops in the landing: the FC keeps the landing.
+        beat["on"] = False
+        assert pilot.wait_for(lambda: bool(texts("GCS Failsafe")), timeout_s + 3.0, pump), (
+            pilot.statustext[-5:]
+        )
+        assert texts("GCS Failsafe") == ["GCS Failsafe - Continuing Landing"]
+        alt_at_failsafe = rel_alt()
+        assert alt_at_failsafe > 1.5, alt_at_failsafe  # still in the air
+
+        # (3) It goes on down (0.5 m/s; a failsafe may pause a landing that is under 4 s old).
+        assert pilot.wait_for(lambda: rel_alt() <= alt_at_failsafe - 1.0, 7.0, pump), rel_alt()
+        assert pilot.mode == "LAND" and pilot.armed is True
+
+        # (4) On the ground the FC disarms by itself. No mode but LAND since the switch.
+        assert pilot.wait_for(lambda: pilot.armed is False, 25.0, pump), rel_alt()
+        assert rel_alt() < 0.5, rel_alt()
+        assert "Disarming motors" in pilot.statustext
+        assert modes[n_modes - 1 :] == ["LAND"], modes
+    finally:
+        link.close()
+        radio.close()
         sitl.stop()

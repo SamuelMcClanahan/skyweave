@@ -142,6 +142,11 @@ FS_OPTIONS_PILOT_MODES = 16
 """``FS_OPTIONS`` bit 4: the ground-station failsafe changes nothing in a
 pilot mode. Bits 0 to 2 let a failsafe continue in AUTO or GUIDED."""
 
+FS_OPTIONS_LANDING = 8
+"""``FS_OPTIONS`` bit 3: a vehicle that is landing continues to land when a
+radio, companion-loss or battery failsafe starts (B-D12). Without it the FC
+changes a landing into RTL (B-F38, B-F67)."""
+
 
 def _flight_mode_slot(pwm: int) -> int:
     """ArduCopter's six flight-mode slots by PWM (the mode-switch thresholds)."""
@@ -180,8 +185,19 @@ def _mode_channel(p: dict[str, float]) -> str | None:
 
 
 ARM_STOP_CHANNEL = "RC5_OPTION"
-"""The pilot's arm switch (B-D10). ExpressLRS sends channel 5 as its 2-position
-arm channel (B-F22)."""
+"""The pilot's arm switch (B-D10). It is stage 2 of the emergency stop (B-D12).
+ExpressLRS sends channel 5 as its 2-position arm channel (B-F22)."""
+
+LAND_CHANNEL = "RC7_OPTION"
+"""Stage 1 of the emergency stop (B-D12): the pilot's LAND switch."""
+
+LAND_MODE = 18
+"""RC option "LAND Mode". High selects LAND. Each move away from high puts the
+FC back in the mode of the mode switch, so two channels with this option would
+cancel one another (B-F66)."""
+
+THR_BHV_CANCELS_LANDING = 2
+"""``PILOT_THR_BHV`` bit 1: a high throttle stick cancels a landing (B-F72)."""
 
 ARM_ESTOP, MOTOR_ESTOP = 165, 31
 """RC options "Arm / Emergency Motor Stop" and "Motor Emergency Stop". The two
@@ -212,17 +228,31 @@ def _estop(p: dict[str, float]) -> str | None:
             f"{shared} is Motor Emergency Stop ({MOTOR_ESTOP}); it shares the stop flag "
             f"with {ARM_ESTOP} and can clear a stop (B-F46)"
         )
-    if p.get("RC7_OPTION") != 0:
-        return (
-            f"RC7_OPTION is {p.get('RC7_OPTION')}; the file must hold 0, so that an old "
-            f"{MOTOR_ESTOP} on the FC cannot stay"
-        )
     delay = p.get("DISARM_DELAY")
     if delay != DISARM_DELAY_S:
         return (
             f"DISARM_DELAY is {delay}, expected {DISARM_DELAY_S:g}: the FC disarms after "
             "half of it once the stop is active"
         )
+    return None
+
+
+def _land_switch(p: dict[str, float]) -> str | None:
+    got = p.get(LAND_CHANNEL)
+    if got != LAND_MODE:
+        return f"{LAND_CHANNEL} is {got}, expected {LAND_MODE} (LAND Mode)"
+    extra = [k for k in _rc_options(p, frozenset({LAND_MODE})) if k != LAND_CHANNEL]
+    if extra:
+        return f"{extra} is a second LAND switch; a move of one switch cancels the other"
+    return None
+
+
+def _landing_not_cancelled(p: dict[str, float]) -> str | None:
+    v = p.get("PILOT_THR_BHV")
+    if v is None or v != int(v) or v < 0:
+        return f"PILOT_THR_BHV is {v}; the file must hold it, so that an old value cannot stay"
+    if int(v) & THR_BHV_CANCELS_LANDING:
+        return f"PILOT_THR_BHV {v:g} sets bit 1: a high throttle stick would cancel a landing"
     return None
 
 
@@ -283,8 +313,13 @@ def _failsafe_options(p: dict[str, float]) -> str | None:
         return f"FS_OPTIONS is {v}; a bitmask is needed"
     if int(v) & 0b111:
         return f"FS_OPTIONS {v:g} sets a bit of 0 to 2: a failsafe would continue in AUTO or GUIDED"
-    if int(v) != FS_OPTIONS_PILOT_MODES:
-        return f"FS_OPTIONS is {v:g}, expected {FS_OPTIONS_PILOT_MODES} (bit 4 only)"
+    if not int(v) & FS_OPTIONS_PILOT_MODES:
+        return f"FS_OPTIONS {v:g} has bit 4 clear: companion loss would force RTL in a pilot mode"
+    if not int(v) & FS_OPTIONS_LANDING:
+        return f"FS_OPTIONS {v:g} has bit 3 clear: a failsafe would change a landing into RTL"
+    want = FS_OPTIONS_PILOT_MODES | FS_OPTIONS_LANDING
+    if int(v) != want:
+        return f"FS_OPTIONS is {v:g}, expected {want} (bits 3 and 4 only)"
     return None
 
 
@@ -333,7 +368,7 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
     ("R06", "Approve channel RC 8 is a plain channel ([F7], §9)", _eq("RC8_OPTION", 0)),
     (
         "R07",
-        "The arm switch on RC 5 is the emergency stop; nothing shares its stop flag (B-D10)",
+        "The arm switch on RC 5 is the motor stop, stage 2; nothing shares its stop flag (B-D10)",
         _estop,
     ),
     (
@@ -345,7 +380,8 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
     ("R10", "Radio failsafe is RTL (V-D13)", _eq("FS_THR_ENABLE", 1)),
     (
         "R11",
-        "A failsafe is never ignored in GUIDED or AUTO; only companion loss in a pilot mode (B-D5)",
+        "A failsafe is never ignored in GUIDED or AUTO; only companion loss in a pilot mode "
+        "(B-D5); a landing continues (B-D12)",
         _failsafe_options,
     ),
     ("R12", "Fence on, outside the mission geofence; RTL below the ceiling", _fence),
@@ -361,6 +397,12 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
         "Companion-loss timeout: one lost 1 Hz heartbeat does not trigger; at most 5 s (B-D5)",
         _companion_timeout,
     ),
+    (
+        "R21",
+        "Stage 1 of the emergency stop: RC 7 selects LAND; no second LAND switch (B-D12)",
+        _land_switch,
+    ),
+    ("R22", "A high throttle stick does not cancel a landing (B-D12)", _landing_not_cancelled),
 )
 """Project rules. A rule returns None (holds) or the reason it fails."""
 
