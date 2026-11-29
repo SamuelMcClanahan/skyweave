@@ -1202,7 +1202,7 @@ The controls, as the FC sees them. The names of the Pocket's switches are in
 | Control | Channel | What it does |
 | --- | --- | --- |
 | Stop button, press 1 | 7 goes high and stays high | Stage 1: the vehicle lands where it is |
-| Stop button, press 2 (a new press, held; B-D13) | 5 goes low and stays low | Stage 2: the motors stop, the vehicle falls |
+| Stop button, press 2 (a new press after a real release, held; B-D13, B-F87) | 5 goes low and stays low | Stage 2: the motors stop, the vehicle falls |
 | Arm switch to "disarmed" | 5 goes low | Stage 2 at once, with no wait. It is also the normal disarm on the ground |
 | Mode switch | 6 | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) |
 
@@ -1267,8 +1267,9 @@ to ALT_HOLD for any reason, the centre is a hover.
    1800 us (SITL). The
    throttle stick does nothing.
 2. Only if the vehicle must come down now: stage 2. Use the second press of
-   the button (B-D13: a new press, held for 0.5 s, not sooner than 2 s after
-   press 1), or the arm switch at once. The motors stop 0.2 to 0.3 s after
+   the button (B-D13, B-F87: let the button go for 0.5 s, then press and
+   hold it with no break until the motors stop, 0.6 to 0.7 s; not sooner
+   than 2 s after press 1), or the arm switch at once. The motors stop 0.2 to 0.3 s after
    the FC reads the channel, in each mode.
 
 **What stage 2 costs.** The vehicle falls. In SITL it hit the ground 1.9 s
@@ -1287,8 +1288,9 @@ smaller harm.
   MAVLink or a transmitter that restarted can end the landing (12.5). If
   the vehicle stops its descent or flies away: land it by hand (mode switch
   to ALT_HOLD), or let it come home (mode switch to RTL), or use stage 2.
-  With the one-button logic of B-D13 the next press is stage 2, not a new
-  stage 1, as long as the transmitter still holds stage 1.
+  With the one-button logic of B-D13 the next held press after a real
+  release is stage 2, not a new stage 1, as long as the transmitter still
+  holds stage 1.
 
 **After a stage 1 landing.** The FC is disarmed and in LAND. It does not arm
 in LAND.
@@ -1340,7 +1342,9 @@ from. "SITL, 2 runs" is the pinned SITL of section 12.6: the radio on
 SITL's RC input port, a stand-in for the Cubie on SERIAL1 (system 1), the
 default quad, 2 runs that agree unless the row says something different.
 "Series" is a channel series of B-D13's reference model, played the same
-way (fixture `f_radio_estop_sequences.json` at commit 30b2635). "Source" is
+way (fixture `f_radio_estop_sequences.json` at commit 30b2635; the press
+rule of B-F87 came later and changed the channel output of none of the 26
+series, only the fixture's `contract_sha256` line). "Source" is
 the ArduCopter 4.7.0 source (tag `Copter-4.7.0`), read and not run. Times
 are FC time from the FC's first read of the new channel value. Nothing is
 Measured.
@@ -1718,7 +1722,8 @@ section 8 (B-D13). The steps below are the FC's pass lines.
 10. Stage 2 from the button. Arm again, with motor power and the motors
     turning. Press 1: the FC must show LAND. On the bench the FC can take
     the vehicle for landed and disarm; record what it does. Then press 2 as
-    B-D13 says (a new press that is held): channel 5 must go to about
+    B-D13 says (a new press after a real release, held with no break;
+    B-F87): channel 5 must go to about
     1000 us and stay there, and motors that still turn must stop. Record
     the time from the start of the hold to channel 5 low.
 11. Arm again, arm switch low, then high again after 1 s: the motors start
@@ -1731,8 +1736,9 @@ section 8 (B-D13). The steps below are the FC's pass lines.
     landing. Find the receiver setting that makes it send nothing on a link
     loss, and do this step again. Set the transmitter to on with the arm
     switch high: the FC must not disarm, and the motors must not stop. The
-    Pocket shows a switch warning first. Skip it with a key and do not
-    move the switch (`v2/deploy/radio/README.md`, section 6).
+    Pocket shows the throttle warning, the switch warning and the
+    checklist first. RTN leaves each one. Do not move a switch
+    (`v2/deploy/radio/README.md`, section 6; B-F88).
 13. Link loss in stage 1. Press 1, wait 10 s, set the transmitter to off
     and on. When the link is back, channel 7 must still be high and the FC
     must still show LAND. Then do it again with a power loss of the
@@ -1803,8 +1809,8 @@ place for such a variant: its own folder beside `pocket/`. No such folder
 exists.
 
 C as a proposal was: the first press latches channel 7 high, the second
-press puts channel 5 low. B-D13 built it for the Pocket, with a lockout and
-a hold time for the second press. Its failure modes as the FC sees them are
+press puts channel 5 low. B-D13 built it for the Pocket, with a lockout, a
+release time and a hold time for the second press (B-F87). Its failure modes as the FC sees them are
 rows 20 to 26 and 40 to 46 of the failure matrix (12.5). Most of them are
 cases of one fact: the FC cannot hold stage 1 by itself, so the transmitter
 must hold channel 7 high until the vehicle is on the ground.
@@ -1871,8 +1877,8 @@ must hold channel 7 high until the vehicle is on the ground.
      ExpressLRS link. The second reason is the restart, and it stands. The
      slot is not built, and the choice of B-D13 does not change.
 5. **After a stage 1 that did not hold, the button cannot ask again.** With
-   the one-button logic the next press is stage 2 while the transmitter
-   still holds stage 1. The FC needs channel 7 low for 0.2 s and then high
+   the one-button logic the next held press after a real release is stage 2
+   while the transmitter still holds stage 1. The FC needs channel 7 low for 0.2 s and then high
    to take a second LAND. A low pulse of 0.3 s did that in SITL, and in a
    landing that still ran it cost 0.1 s in GUIDED and no height (2 runs
    each). So a short press in stage 1 could mean "land again". The pilot's
