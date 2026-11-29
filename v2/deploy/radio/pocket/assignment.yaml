@@ -1,0 +1,39 @@
+# RadioMaster Pocket: which control does what (decision B-D13). Provisional.
+# The choice of the physical controls is the owner's. README.md section 4 gives
+# the reasons. The model file model_skyweave_UNTESTED.yml must agree with this
+# file; tests/drone/test_f_radio_estop.py checks it.
+transmitter: RadioMaster Pocket
+firmware: EdgeTX 2.12.5
+model_file: model_skyweave_UNTESTED.yml
+
+controls:
+  stop_button:
+    switch: SE                # momentary push button, back of the radio
+    pressed: 2                # EdgeTX position 2 ("SE down")
+  arm_switch:
+    switch: SD                # 2 positions, right shoulder, outer
+    low: 0                    # EdgeTX position 0 ("SD up"): channel 5 low
+    high: 2
+  mode_switch:
+    switch: SC                # 3 positions, right shoulder, inner
+    low: 0                    # ALT_HOLD
+    centre: 1                 # GUIDED
+    high: 2                   # RTL
+  approve_switch:
+    switch: SA                # 2 positions, left shoulder, outer
+    low: 0
+    high: 2
+  unused: [SB, S1]
+
+# Logical switches of the model file (EdgeTX numbers them from L1).
+logical_switches:
+  press: L1                   # one pulse for each press of the button
+  stage_1: L2                 # latch
+  stage_2_window: L3          # stage 1 is older than the lockout
+  press_2: L4                 # the button was held for the hold time, window open
+  reset: L5                   # arm low, button up, throttle low, for the reset time
+  stage_2: L6                 # latch
+  throttle_low: L7
+  announce_landing: L8        # stage 1 and not stage 2
+  button_stuck: L9
+  idle: L10
