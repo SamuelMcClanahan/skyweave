@@ -73,3 +73,94 @@ defaults file, as everything else does.
   uncommitted changes.
 
 Reset: `docker volume rm skyweave-sitl-venv skyweave-sitl-cache`.
+
+## The OpenBLAS kernel pin (E1-D17)
+
+The test environment sets `OPENBLAS_CORETYPE=NEHALEM` (decision E1-D17 as
+amended, findings E1-F34 and E1-F35 in `DRONE_CONTRACTS_D0.md` §11.3).
+
+Why: numpy's `@` runs in OpenBLAS. OpenBLAS picks a kernel from the CPU when
+the library loads. On a CPU with AVX-512 it picks `SkylakeX`. That kernel
+fuses multiply and add in two 3x3 products of the synthetic camera, and box
+values move by at most 2.3e-13 px. The [S11] fingerprint test
+(`test_s11_s12_gate_worlds_and_e1_camera_output_are_unchanged` in
+`tests/drone/test_s_probes.py`) hashes those values, so it fails there. With
+the `Nehalem` kernel the hash is the recorded one.
+
+Which kernel gives the recorded hash, on the machine of E1-F34 (Xeon with
+AVX-512, numpy 2.2.6 with its own OpenBLAS 0.3.29, which holds these five
+x86-64 kernels):
+
+| `OPENBLAS_CORETYPE` | Fingerprint test | Needs |
+| --- | --- | --- |
+| `PRESCOTT` | passes | no AVX |
+| `NEHALEM` (the pin) | passes | no AVX |
+| `SANDYBRIDGE` | passes | AVX |
+| `HASWELL` | passes | AVX2 and FMA |
+| `SKYLAKEX` (picked on this CPU when nothing is set) | fails | AVX-512 |
+
+Why `NEHALEM` and not `HASWELL`: OpenBLAS does not check that the CPU can run
+a kernel it is told to use. A forced `Haswell` kernel can stop with an
+illegal instruction where AVX2 or FMA is missing. That was not tested. The
+case that matters is this image under Rosetta on the Mac. The `Nehalem`
+kernel needs no AVX: it is the kernel OpenBLAS itself falls back to when AVX
+is missing. Samuel said yes to the pin with `HASWELL` in the question; the
+value `NEHALEM` was chosen afterwards and is open to his objection (E1-D17).
+To change the value, change it in three places: the `Dockerfile`,
+`v2/tests/conftest.py` and the block below.
+
+Which command gets the pin from where:
+
+| Command | Source of the pin |
+| --- | --- |
+| Any `run.sh` command (`fast`, `pytest`, `harness`, `gate`, `shell`) | The image (`ENV` in the `Dockerfile`). Build the image again once to get it: `run.sh build` |
+| `pytest` without Docker, on x86-64 | `v2/tests/conftest.py` sets it when the environment does not. A value in the environment wins |
+| `python -m skyweave2.drone.harness` without Docker | Only the environment lines below. The harness is not pytest and reads no conftest |
+| Anything on arm64 (the Mac without Docker, the Cubie) | Nothing. `NEHALEM` is an x86 kernel name |
+
+A harness or gate run without the pin gives the same worlds. E1-F34: the gate
+worlds do not depend on the kernel; only the sim camera's boxes move, by at
+most 2.3e-13 px against 1 px of noise. The pin is not in the `skyweave2`
+package and not on the vehicle.
+
+The conftest line works only because pytest imports `v2/tests/conftest.py`
+before anything loads numpy. OpenBLAS reads the variable once, at load. The
+same line in `tests/drone/conftest.py` is too late (E1-F35).
+
+To see the kernel in use: `OPENBLAS_VERBOSE=2 python -c "import numpy"`
+prints `Core: Nehalem`.
+
+Not covered (E1-F35): arm64, CPUs without FMA, and the glibc math variant
+([R3] across CPUs, E2a4-F10). On a CPU without FMA glibc picks another `exp`,
+and the fingerprint test gets a third hash (E1-F34); the pin does not touch
+glibc. The image with the pin was built and run on an x86-64 Linux machine: the
+drone fast tier passes in it. Not verified: the image under Rosetta on the
+Mac. Run `run.sh build` and `run.sh fast` there once.
+
+## Without Docker on Linux x86-64
+
+The pinned SITL runs on Linux x86-64 as it is. These lines give the
+environment of the image. Run them in `<repo>/v2`. The two paths are
+examples; any directory outside the repo will do.
+
+```bash
+export UV_PROJECT_ENVIRONMENT=/tmp/skyweave-venv UV_NO_SYNC=1 UV_PYTHON=3.10
+export PYTHONPATH="$PWD/src" SKYWEAVE_SITL_DIR=/tmp/sitl-copter-4.7.0
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTEST_ADDOPTS="-p no:cacheprovider"
+export OPENBLAS_CORETYPE=NEHALEM   # E1-D17, E1-F34: pin the BLAS kernel in the test environment
+```
+
+Then, once, the two steps that `run.sh` does before every command:
+
+```bash
+uv sync --frozen --extra dev --no-install-project
+uv run python -c "from skyweave2.drone.sitl import ensure_sitl; ensure_sitl()"
+```
+
+After that the commands are the ones `run.sh` runs, for example:
+
+```bash
+uv run pytest tests/drone -m "not slow and not sitl" -q
+uv run python -m skyweave2.drone.harness --seed-set probe --probe-count 1 --scenarios S1 \
+    --speedup 2 --out "$PWD/../_local/sim-runs/$(date +%F)/probe"
+```
