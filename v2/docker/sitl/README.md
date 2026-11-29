@@ -92,13 +92,18 @@ Which command gets the pin from where:
 | Command | Source of the pin |
 | --- | --- |
 | Any `run.sh` command (`fast`, `pytest`, `harness`, `gate`, `shell`) | The image (`ENV` in the `Dockerfile`). Build the image again once to get it: `run.sh build` |
-| `pytest` or `python -m skyweave2.drone.harness` without Docker | Only the environment lines below |
+| `pytest` without Docker, on x86-64 | `v2/tests/conftest.py` sets it when the environment does not. A value in the environment wins |
+| `python -m skyweave2.drone.harness` without Docker | Only the environment lines below. The harness is not pytest and reads no conftest |
 | Anything on arm64 (the Mac without Docker, the Cubie) | Nothing. `HASWELL` is an x86 kernel name |
 
 A harness or gate run without the pin gives the same worlds. E1-F34: the gate
 worlds do not depend on the kernel; only the sim camera's boxes move, by at
 most 2.3e-13 px against 1 px of noise. The pin is not in the `skyweave2`
 package and not on the vehicle.
+
+The conftest line works only because pytest imports `v2/tests/conftest.py`
+before anything loads numpy. OpenBLAS reads the variable once, at load. The
+same line in `tests/drone/conftest.py` is too late (E1-F35).
 
 To see the kernel in use: `OPENBLAS_VERBOSE=2 python -c "import numpy"`
 prints `Core: Haswell`.

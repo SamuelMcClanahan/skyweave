@@ -1,5 +1,18 @@
 from __future__ import annotations
 
+import os
+import platform
+
+# Drone decision E1-D17 (finding E1-F34): the test environment pins the OpenBLAS
+# kernel, so the drone [S11] fingerprint does not depend on AVX-512. OpenBLAS reads
+# the variable once, when numpy loads it. So these lines stay above every import
+# that loads numpy (skyweave2.contracts below is the first). This file is the place
+# because pytest imports it before tests/drone/conftest.py, where the line is too
+# late (finding E1-F35). A value already in the environment wins. x86-64 only:
+# HASWELL is an x86 kernel, and the pin does not cover arm64.
+if platform.machine() in ("x86_64", "AMD64"):
+    os.environ.setdefault("OPENBLAS_CORETYPE", "HASWELL")
+
 import pytest
 
 from skyweave2.contracts import CameraModel, ClockDomain, FrameEnvelope, Observation2D
