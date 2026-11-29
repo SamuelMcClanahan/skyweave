@@ -1152,6 +1152,17 @@ follows the arm switch" for the Pocket, so that a restart in flight stops no
 motor, and it leaves the ground case to the transmitter's switch warning
 and to the pilot (row 43 of 12.5).
 
+The Pocket setup of B-D13 does not give what the tables ask in three more
+cases (`v2/deploy/radio/README.md`, section 3.5):
+
+- Power-on with a saved stage 1 latch. Channel 7 is high in the first
+  frames, on purpose. The FC goes to LAND and stays disarmed until the
+  transmitter's reset (row 45).
+- A restart less than 5 s after press 1. Channel 7 comes back low (row 23;
+  point 4 of 12.9).
+- A restart less than 5 s after stage 2. Channel 5 comes back high. This
+  case was not run (B-F81).
+
 **What the transmitter cannot leave to the FC.**
 
 - The FC acts on a change of channel 7, one time. It does not hold LAND
@@ -1565,8 +1576,10 @@ One closed-loop harness flight with the three lines (S1, probe seed
 committed harness cannot fly it, because its pilot uses channel 5 as the
 mode switch. A scratch script put the mode switch on channel 6 and the arm
 switch on channel 5 for that run, with the order of section 12.3. The same
-script gave the three "do not use" results of section 12.3 (1 run each).
-Contract finding B-F58 has the detail and says what the harness needs.
+script gave the two "do not use" results of section 12.3, and the result
+for "arm switch low, then the mode switch into GUIDED" as it was before
+B-D11 (1 run each). Contract finding B-F58 has the detail and says what the
+harness needs.
 
 ### 12.7 Bench check (propellers off)
 
@@ -1617,12 +1630,17 @@ section 8 (B-D13). The steps below are the FC's pass lines.
     RTL. If channel 7 goes high on a link loss, each link loss would be a
     landing. Find the receiver setting that makes it send nothing on a link
     loss, and do this step again. Set the transmitter to on with the arm
-    switch high: the FC must not disarm, and the motors must not stop.
+    switch high: the FC must not disarm, and the motors must not stop. The
+    Pocket shows a switch warning first. Skip it with a key and do not
+    move the switch (`v2/deploy/radio/README.md`, section 6).
 13. Link loss in stage 1. Press 1, wait 10 s, set the transmitter to off
     and on. When the link is back, channel 7 must still be high and the FC
-    must still show LAND. Then do it again with the transmitter off 2 s
-    after press 1 (B-D13 says the latch can be lost then): record what
-    channel 7 and the FC mode do. This is the case of 12.5, row 23.
+    must still show LAND. Then do it again with a power loss of the
+    transmitter 2 s after press 1: take a battery cell out. B-D13 says the
+    latch can be lost then, and a normal switch-off saves it
+    (`v2/deploy/radio/README.md`, section 3.5, and its bench step B14).
+    Record what channel 7 and the FC mode do. This is the case of 12.5,
+    row 23.
 14. Power the FC with the arm switch high: `PreArm: Motors Emergency
     Stopped` must show. Set the switch low: the message must go away.
 15. Power the FC with channel 7 high (stage 1 active on the transmitter):
@@ -1636,7 +1654,8 @@ section 8 (B-D13). The steps below are the FC's pass lines.
     Continuing Landing` or disarm as "landed". It must not show RTL.
 18. Look at what the ExpressLRS transmitter module does when channel 5 is
     high (it takes channel 5 as its own "armed" state). Record anything
-    that changes the link.
+    that changes the link. Contract finding B-F77 lists what the ExpressLRS
+    documents say about it.
 
 SITL cannot show these, so the bench is the first evidence: the real
 channel values of the transmitter, the time from the button and the switch
@@ -1679,7 +1698,9 @@ or run):
 
 So B adds a failure point that A does not have, and it gives nothing that C
 does not give. It is not built. Whether an FC-side option stays in the repo
-is an open point with Samuel (B-D13).
+is an open point with Samuel (B-D13). `v2/deploy/radio/README.md` names the
+place for such a variant: its own folder beside `pocket/`. No such folder
+exists.
 
 C as a proposal was: the first press latches channel 7 high, the second
 press puts channel 5 low. B-D13 built it for the Pocket, with a lockout and
@@ -1693,6 +1714,9 @@ must hold channel 7 high until the vehicle is on the ground.
 1. **The yes to this build.** The two stages are Samuel's decision (B-D12),
    and so is "one button pressed twice" on the Pocket (B-D13). The channels
    and each value are Provisional proposals. He has not said yes to them.
+   The transmitter side has its own list: `v2/deploy/radio/README.md`,
+   section 11 ("radio README" below). Its points 1 to 4 are the controls,
+   the press timing, the EdgeTX version and the ExpressLRS settings.
 2. **`RC_OPTIONS` bit 1 ("Ignore MAVLink Overrides").** Without it, both
    stages can be blocked from the Cubie's side: an `RC_CHANNELS_OVERRIDE`
    from system 1 holds channel 7 low and channel 5 high against the radio
@@ -1716,8 +1740,10 @@ must hold channel 7 high until the vehicle is on the ground.
    switch, a MAVLink mode command and the fence each end the landing (rows
    17, 20 to 28), and no FC parameter can make LAND stay. What can be done:
    - The transmitter holds channel 7 high (B-D13). Its open gap is a
-     restart less than 5 s after press 1 (row 23, B-F81).
-   - The pilot does not move the mode switch in stage 1 (12.3).
+     restart less than 5 s after press 1 (row 23, B-F81; radio README,
+     section 11, point 6).
+   - The pilot does not move the mode switch in stage 1 (12.3; radio
+     README, section 11, point 5).
    - `FLTMODE_GCSBLOCK` keeps MAVLink from selecting GUIDED and the other
      modes, but not RTL or LAND (row 28). The mission selects GUIDED only
      through the pilot's switch, and it needs RTL and LAND over MAVLink
@@ -1728,24 +1754,38 @@ must hold channel 7 high until the vehicle is on the ground.
    - A LAND slot on the mode channel (`FLTMODE5` 9, 1621 to 1749 us) that
      the transmitter selects together with channel 7. In SITL the FC then
      stayed in LAND when channel 7 alone went low, and there was no race
-     between the two channels: both ask for the same mode (2 runs). It does
-     not help in a transmitter restart, where both channels come back
-     together, and the pilot loses the mode switch while stage 1 is on.
-     B-D13 rejected it (B-F78). Not built.
+     between the two channels: both ask for the same mode (2 runs, with
+     both channels changed in one frame). It does not help in a transmitter
+     restart, where both channels come back together, and the pilot loses
+     the mode switch while stage 1 is on. B-D13 rejected a stop logic that
+     moves channel 6, for two reasons (B-F78; radio README, section 3.6).
+     The first reason is a race between channel 6 and channel 7. It is a
+     reading of the 4.7.0 source and was not run. B-F78 does not name the
+     mode that channel 6 would select. The SITL result here differs from it
+     for a LAND slot. Not shown: the two channels in different ExpressLRS
+     packets. The second reason is the restart, and it stands. The slot is
+     not built, and the choice of B-D13 does not change.
 5. **After a stage 1 that did not hold, the button cannot ask again.** With
    the one-button logic the next press is stage 2 while the transmitter
    still holds stage 1. The FC needs channel 7 low for 0.2 s and then high
    to take a second LAND. A low pulse of 0.3 s did that in SITL, and in a
    landing that still ran it cost 0.1 s in GUIDED and no height (2 runs
    each). So a short press in stage 1 could mean "land again". The pilot's
-   way out today is the mode switch (12.3). This is a point for B-D13.
+   way out today is the mode switch (12.3). This is a point for B-D13
+   (radio README, section 11, point 7). As built, a short press in stage 1
+   does nothing.
 6. **A transmitter that comes on with the arm switch high arms the
    vehicle** on the ground in ALT_HOLD (row 43). The FC has no parameter
    against it: for option 165 it skips only the first read after its own
-   start. The transmitter's switch warning is the protection (B-D13).
+   start. The transmitter's switch warning is the protection (B-D13). The
+   pilot can skip that warning with a key, and EdgeTX shows no warning
+   after a watchdog restart (radio README, sections 3.5 and 9.2). B-D13
+   rejected "channel 5 low at power-on", because a restart in flight would
+   then be a fall (radio README, section 3.6; point 6 of its section 11).
 7. **The FC does not refuse a launch with channel 7 high** (rows 40, 52).
    The check before each flight (12.4) and the transmitter's own warning
-   are the protection.
+   are the protection. The Pocket says "landing" each 10 s while stage 1
+   is latched (radio README, section 3.8).
 8. **Neither stage acts in a radio link loss** (row 34). The FC flies RTL,
    or a landing continues. Nothing gives a motor stop then. Rule B-D6 keeps
    the Cubie and Wi-Fi out of this function, so this stays open by design.
