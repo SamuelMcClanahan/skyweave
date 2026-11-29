@@ -17,24 +17,24 @@ other command and waits for Samuel's yes (section 2).
 
 | Item | State |
 | --- | --- |
-| `main` | The drone stack with the two-stage emergency stop (PR #17) and decisions B-D14 to B-D18 (PR #18) |
-| In work on other branches | One more PR: B-D14 (`RC_OPTIONS` 8738: the FC ignores RC overrides), B-D15 (`FLTMODE_GCSBLOCK`: MAVLink cannot select GUIDED), B-D16 (the Pocket comes back from a restart with the arm switch high in stage 1), B-D17 (one table of pilot rules). The parameter file and the Pocket model file change one more time |
+| `main` | The drone stack with the two-stage emergency stop (PR #17) and decisions B-D14 to B-D18, built: `RC_OPTIONS` 8738 (the FC ignores RC overrides, B-D14), `FLTMODE_GCSBLOCK` 16 (MAVLink cannot select GUIDED, B-D15), a Pocket that comes back from a restart with the arm switch high in stage 1 (B-D16), one table of pilot rules (B-D17) |
 | Evidence | All from the pinned ArduCopter 4.7.0 SITL and from source reading. **Nothing is Measured** |
 | Pocket model file | Never loaded on a radio, never run in EdgeTX Companion (radio README, "Status") |
 | The Cubie and the real FC | The Cubie cannot fly the vehicle. With a real FC the setpoint gate stays locked (B-D1): arm, takeoff and velocity setpoints write zero bytes |
 | Bench rule | Propellers off |
 
-**Before any file goes on hardware.** `git pull`, then look for the IDs:
+**Before any file goes on hardware.** `git pull`, then check that the
+files are the ones with B-D14 to B-D16, from the repo root:
 
 ```bash
-git log --format='%h %ad %s' --date=short -- \
-  v2/deploy/fc/skyweave_cone_x.param v2/deploy/radio/pocket/ | grep -E 'B-D1[4-7]'
+grep -n '^RC_OPTIONS,8738$\|^FLTMODE_GCSBLOCK,16$' v2/deploy/fc/skyweave_cone_x.param
+grep -n 'stage_1_at_start_with_arm_high\|start_settle_s' v2/deploy/radio/channel_contract.yaml
 ```
 
-If B-D14, B-D15 and B-D16 are not in that list, the files are the old
-ones. Tell Samuel and ask whether to wait. Where a README value differs
-from the parameter file after the pull, the file and its lint rule hold;
-record the difference as a finding.
+The first command must print two lines and the second two or more. If not,
+the files are old ones: tell Samuel and stop. Where a README value differs
+from the parameter file, the file and its lint rule hold; record the
+difference as a finding.
 
 **IDs for this session.** Findings B-F100 and up, decisions B-D20 and up,
 in `v2/docs/DRONE_CONTRACTS_D0.md` section 11.4. The cloud session uses
@@ -79,15 +79,22 @@ B-F90 to B-F99 and B-D14 to B-D19.
 section 6). The Pocket switches are proposals (B-D18). SD up is "disarmed"
 (channel 5 low); SD down is "armed".
 
-| Stage | How Samuel gives it | Channel | What the FC does |
+| When | Samuel does | Channel | What the FC does |
 | --- | --- | --- | --- |
-| 1: land | Tap SE one time and let go | 7 high, latched by the radio | LAND where it is, down at 0.5 m/s. A move of the mode switch, a MAVLink mode command, a fence action or channel 7 low ends it |
-| 2: motor stop | Wait 2 s, let SE go, press it again and hold until the siren. Or SD up at any time, with no wait. After stage 2 from the button, also SD up | 5 low | Motor outputs stop 0.2 to 0.3 s after the FC reads it, in any mode. The FC disarms 5 s later. Channel 5 high before that starts the motors again |
-| Reset | SC up (ALT_HOLD) first. Then SD up, throttle low, wait for the "tada" tone (6 s) | 7 low | The FC goes to the mode of the mode switch |
+| In flight | Tap SE and let go | 7 high, latched by the radio | Stage 1: LAND where it is, down at 0.5 m/s |
+| Stage 1 | Move no other switch | 7 stays high | The landing continues. A move of the mode switch, an RTL or other mode command over MAVLink (not GUIDED: B-D15), a fence action or channel 7 low ends it |
+| Stage 1 | Let go, then press and hold SE until the siren, 2 s or more after the tap | 5 low, latched | Stage 2: motor outputs stop 0.2 to 0.3 s after the FC reads it, in any mode. The FC disarms 5 s later. Channel 5 high before that starts the motors again |
+| Any time | SD up ("disarmed") | 5 low | The motors stop at once, with no wait |
+| After stage 2 from the button | Also SD up | 5 low | The motors stay stopped after a transmitter restart (B-F84) |
+| Transmitter restart | Move no switch. Press RTN on each screen | 7 high from the first frame when SD is down (B-D16) | Stage 1. The button starts again: the first press after a start never gives stage 2 (B-F93) |
+| On the ground, after a stop | SC up (ALT_HOLD), SD up, throttle low, hands off SE. Wait for the "tada" tone (6 s), then 5 s more | 7 low | The stop is cleared (the reset). The FC goes to the mode of the mode switch |
 
-Neither stage acts during a radio link loss. B-D16 and B-D17 change the
-Pocket's restart behaviour and the pilot rules; read radio README section 6
-again after the pull. FC README section 12.4 (both stages before each
+The source of these rules is `pilot_rules` in
+`v2/deploy/radio/channel_contract.yaml`; radio README section 6 and FC
+README section 12.3 hold the same words (B-D17). If this table differs, the
+yaml file holds.
+
+Neither stage acts during a radio link loss. FC README section 12.4 (both stages before each
 flight) needs propellers on, so it is not part of this session. If
 something moves that should not: stage 2, then Samuel disconnects the
 battery.
@@ -138,19 +145,31 @@ under `_local/bench/<date>/` with the step ID in the file name.
 | BS-03 | Yes. Save the FC's parameters, reset, load the file, reboot, compare again until no difference | FC README section 6, steps 1 to 8; section 7, step 3 | The saved file (the way back); each "does not exist" message |
 | BS-04 | The read-back compare, after BS-03 and again after each step that changes parameters | `check_params.py fc` (FC README section 6; B-F96). Pass: exit 0. After BS-07 a `COMPASS_ORIENT` difference is expected (the calibration writes it) | The dump, the printed output, the exit code, the firmware line |
 | BS-05 | The checks that need no battery | FC README section 7, step 4 (section 2, checks 2, 3, 4, 5, 11, 12) | Each check |
-| BS-06 | Yes. Load the Pocket model. Radio part A, the transmitter alone. Needs no FC; it can run any time after BS-00 | Radio README section 7 (steps 1 to 9); section 8, part A (A1 to A38) | EdgeTX and ExpressLRS versions; each step; the A31 times |
+| BS-06 | Yes. Load the Pocket model. Radio part A, the transmitter alone. Needs no FC; it can run any time after BS-00 | Radio README section 7 (steps 1 to 9); section 8, part A (all steps, A1 to A48; A39 to A48 are the only checks of the start rules of B-D16 and B-F93 on a real radio) | EdgeTX and ExpressLRS versions; each step; the A31, A44 and A48 times |
 | BS-07 | Yes. Calibrations: accelerometer, level, compass, radio. The radio calibration needs BS-06 first | FC README section 7, step 5; section 2, check 6 | `COMPASS_ORIENT`; then BS-04 again |
 | BS-08 | The receiver and switch check | FC README section 7, step 6 | Channel values in us; the RC-lost message |
-| BS-09 | Radio part B, the transmitter with the FC, no motor power. Samuel arms with the switch where a step says so | Radio README section 8, part B (B1 to B18) | Each step; B10 (receiver output on a link loss); B12; B17 times |
-| BS-10 | The emergency stop check, no motor power | FC README section 12.7, steps 1 to 8 and 14 to 16 | Each FC message |
-| BS-11 | Yes (battery, so the ESC has power). The battery voltage check | FC README section 7, step 7; section 2, check 7 | Multimeter voltage against FC voltage |
+| BS-09 | Radio part B, the transmitter with the FC, the steps that need no armed FC. See the note under this table | Radio README section 8, part B (B1 to B20; the steps with "FC armed" wait for BS-11) | Each step; B12 |
+| BS-10 | The emergency stop check, the steps that need no armed FC | FC README section 12.7, steps 1 to 7, 14 and 15 (step 8 arms: after BS-11; steps 16 and 19 need a GPS position) | Each FC message |
+| BS-11 | Yes (battery, so the ESC has power). The battery voltage check. Then, each with Samuel's yes, the steps that need an armed FC: radio B8, B10, B17 to B20 and FC 12.7 step 8 | FC README section 7, step 7; section 2, check 7; the note under this table | Multimeter voltage against FC voltage; B10 (receiver output on a link loss); the B17 times |
 | BS-12 | Yes. The Cubie install and configuration | Cubie README sections 4 and 5 (5.2 finds the UART) | Bundle commit (`/opt/skyweave/app/REVISION`); `systemctl --version`; the UART name |
 | BS-13 | Yes. The Cubie link check | Cubie README section 7, items 1 to 14; FC README section 7, step 8 | Each item; the recordings (Cubie README section 8) |
 | BS-14 | Yes. The Cubie-loss check | FC README section 11.3, steps 1 to 6 and 8; section 11.4 | Each FC message and its time |
 | BS-15 | Yes. The restart-delay check (B-D9) | FC README section 11.3, step 7; Cubie README section 6.1, "Bench check" | The `systemctl show` line; the journal lines; three delays and the SIGTERM case |
 | BS-16 | Only on Samuel's yes, after all of the above: motor power, propellers off, the motor test | FC README section 7, step 9; section 2, checks 9 and 10 | Motor order, spin direction, the lowest reliable percent |
-| BS-17 | Only on Samuel's yes: the emergency stop with motor power, propellers off | FC README section 12.7, steps 9 to 13, 17, 18; radio README section 8, part C (C1 to C4) | Times from film; how the ESC stops (brake or free run) |
+| BS-17 | Only on Samuel's yes: the emergency stop with motor power, propellers off | FC README section 12.7, steps 9 to 13 and 16 to 19; radio README section 8, part C (C1 to C4) | Times from film; how the ESC stops (brake or free run) |
 | BS-18 | Save the FC's parameters again; BS-04 again | FC README section 7, step 10 | Each value that changed, and why |
+
+**Steps that need an armed FC.** From the ArduCopter 4.7.0 source, not run
+on hardware: the baseline FC does not arm on USB power alone (the battery
+reads below `BATT_ARM_VOLT` 22.1) and does not arm without a position (the
+circle fence: `Fence requires position`). So a step that says "FC armed"
+needs a battery and a GPS fix. A battery is power on the ESC: it needs
+Samuel's yes, and the propellers are off. If the FC refuses to arm, record
+the message; that is a result, not a fault. Do not change a parameter to
+make it arm.
+
+**Step numbers.** If a step number here is not in the README, the README
+holds: do every step of the named part, and record the difference.
 
 ## 6. How to record
 
@@ -207,6 +226,7 @@ open for Samuel (section 8). Do not invent a format.
 | Times: tap to LAND, hold to channel 5 low, arm switch to motor stop | FC README section 12.7, steps 9 and 10; radio A31, C2 to C4 | BS-06, BS-17 |
 | The real button's contact behaviour (breaks inside a held press) | The 0.3 s release rule (B-F87); radio section 11, point 8; B-D18 | BS-06 (A32, A35, A36) |
 | The Pocket's restart time against the FC's 5 s | A lost stage 2 latch can start the motors (B-F84; FC README section 12.9, point 14) | BS-09 (B17, B18) |
+| The time from a start of the Pocket to the first possible stage 2 from the button (model: 5.0 s; emulation of the fast ticks: 2.56 s) | `start_settle_s` 3.0 s (B-F93, B-F95) | BS-06 (A44, A48) |
 | Keys and time from power button to main view after a restart | The pilot's restart rule (radio README section 6) | BS-06 (A24) |
 | The latch over a switch-off and over a power loss | B-D16 builds on it | BS-06 (A24 to A27), BS-09 (B13, B14) |
 | What the receiver sends on a link loss (it must send nothing) | FC README section 12.2, "Link loss"; B-F46 | BS-09 (B10), BS-10 |
@@ -231,12 +251,13 @@ Not bench values: the hover throttle and the start tune (FC README section
 
 | Point | Where | Note |
 | --- | --- | --- |
-| His yes to the two-stage stop build, its channels and values | FC README section 12.9, point 1; radio README section 11, point 1 | Provisional until he says yes |
 | Controls and press times | B-D18; radio README section 11, points 1, 2 | Stand "for now". He may change them with the radio in his hands |
 | A contact break inside press 2 | B-D18; radio README section 11, point 8 | The bench test of the real button comes first |
-| A restart with the arm switch high comes back in stage 1 | B-D16; radio README section 11, point 6 | "For now". The bench decides if it stays. In work |
-| One table of pilot rules, the same everywhere | B-D17 | In work. "Land again" from the button is Deferred |
-| `RC_OPTIONS` 8738, `FLTMODE_GCSBLOCK` for GUIDED | B-D14, B-D15; FC README section 12.9, points 2 and 4 | Decided; the file changes in the coming PR |
+| A restart with the arm switch high comes back in stage 1 | B-D16; radio README section 11, point 6 | "For now". The bench decides if it stays |
+| After a start the first press never gives stage 2; the settle time of 3.0 s | B-F93, B-F95 | The cloud session's rule inside B-D16 and B-D17. Reported to Samuel on 2026-11-29; he has not answered yet |
+| One table of pilot rules, the same everywhere | B-D17 | Built. "Land again" from the button is Deferred |
+| `RC_OPTIONS` 8738, `FLTMODE_GCSBLOCK` 16 | B-D14, B-D15; B-F90, B-F91 | Decided and in the file. With 8738 a joystick through a ground station does nothing |
+| More bits of `FLTMODE_GCSBLOCK` | B-F91 | Open. 13 other modes still pass over MAVLink and end a landing. GUIDED_NOGPS (bit 15) is the one that gives control back to the Cubie |
 | EdgeTX version; ExpressLRS settings | Radio README section 11, points 3 and 4 | Record at BS-06 |
 | The mode switch in stage 1 | Radio README section 11, point 5; FC README section 12.9, point 4 | Proposal: it stays free, with the pilot rule |
 | The checklist at model start | Radio README section 11, point 9 | As built: plain text that RTN leaves |
@@ -272,10 +293,17 @@ needs no `uv sync` and imports nothing from the package:
 
 ```bash
 cd v2
+mkdir -p ../_local/bench/<date>
+set -o pipefail
 uv run --no-project --with pymavlink==2.4.50 --with pyserial \
   python deploy/fc/check_params.py fc --connect <device> \
   --dump ../_local/bench/<date>/BS-04-fc-params.param | tee ../_local/bench/<date>/BS-04-fc-check.txt
+echo "exit code of the check: $?"
 ```
+
+Read the exit code from the last line. Without `pipefail` the shell gives
+the exit code of `tee`, which is always 0. `set -o pipefail` works in bash
+and in zsh.
 
 Keep the pymavlink version equal to the one in `v2/uv.lock`. Exit 0: every
 line equal. 1: a line differs. 3: a line is not on the FC. 2: no

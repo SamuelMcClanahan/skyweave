@@ -10,9 +10,9 @@ V-F6 airframe numbers. It was not loaded on the real flight controller (FC).
 
 | File | Content |
 | --- | --- |
-| `skyweave_cone_x.param` | 133 parameters, `NAME,VALUE`, in 15 groups |
+| `skyweave_cone_x.param` | 134 parameters, `NAME,VALUE`, in 15 groups |
 | `README.md` | This file: the reason and the source of each value |
-| `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back |
+| `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back, read-only read-back of a real FC |
 
 Read section 2 before you connect a battery.
 
@@ -214,7 +214,7 @@ companion asks for each message with `MAV_CMD_SET_MESSAGE_INTERVAL`
 | Parameter | Value | Why | Source |
 | --- | --- | --- | --- |
 | `RC_PROTOCOLS` | 512 | CRSF only (bit 9). The FC cannot detect a different protocol by mistake | PARAM |
-| `RC_OPTIONS` | 8736 | Bit 5 (32): throttle must be at zero to arm (default). Bit 9 (512): no CRSF mode/rate message for ExpressLRS. Bit 13 (8192): 420 kbaud for ExpressLRS. Lint rule R23 holds this value exactly: bit 0 would make the FC ignore the receiver (no stage of the emergency stop would act), and bit 7 lets a switch be reversed. Bit 1 ("Ignore MAVLink Overrides") is the owner's open decision (section 12.9, point 2): with his yes the value and the rule change to 8738 | CRSF; PARAM; Contract B-F86 |
+| `RC_OPTIONS` | 8738 | Bit 1 (2): "Ignore MAVLink Overrides". The FC uses no value of an `RC_CHANNELS_OVERRIDE` or a `MANUAL_CONTROL`, from any system ID, so the Cubie cannot hold channel 7 low or channel 5 high against the radio (section 12.5, row 29). The radio is the only stick and switch input. Cost: no gamepad or joystick through a ground station. Bit 5 (32): throttle must be at zero to arm (default). Bit 9 (512): no CRSF mode/rate message for ExpressLRS. Bit 13 (8192): 420 kbaud for ExpressLRS. Lint rule R23 holds this value exactly: bit 0 would make the FC ignore the receiver (no stage of the emergency stop would act), and bit 7 lets a switch be reversed. Before B-D14 the value was 8736. The option for a controller through a ground station is 8736 (no bit 1); it is not in the file, and it needs a change of R23 and a rule for `RC_OVERRIDE_TIME` | CRSF; PARAM; Contract B-D14, B-F86, B-F90 |
 | `RSSI_TYPE` | 3 | Signal strength comes from the receiver protocol | CRSF |
 | `RCMAP_ROLL` | 1 | Channel order AETR. Default. CHECK 5 | PARAM |
 | `RCMAP_PITCH` | 2 | As above | PARAM |
@@ -227,6 +227,7 @@ companion asks for each message with `MAV_CMD_SET_MESSAGE_INTERVAL`
 | `FLTMODE4` | 4 | GUIDED. Switch centre, 1500 us (slot 4: 1491 to 1620 us). GUIDED is on this slot only, because the move into GUIDED is the launch gate | Contract E1-D4, T03 |
 | `FLTMODE5` | 6 | RTL (slot 5: 1621 to 1749 us). A value between centre and high must not be GUIDED | Contract V-D13 |
 | `FLTMODE6` | 6 | RTL. Switch high, 2000 us (slot 6: 1750 us and above). The hard abort | Contract [M11], V-D13 |
+| `FLTMODE_GCSBLOCK` | 16 | Bit 4: GUIDED. A MAVLink mode command cannot select GUIDED, from the Cubie's system ID or from a ground station: the FC says `Mode change to Guided failed: GCS entry disabled (FLTMODE_GCSBLOCK)`. The mode switch still selects GUIDED (T03), and a failsafe is not blocked. RTL and LAND have no bit, so the mission's exit requests pass ([M10]). The bit number is the place of the mode in the firmware's list, not the mode number (4.7.0 source, `Copter::gcs_mode_enabled`). Lint rule R26 holds 16 exactly: only GUIDED is decided. What the other bits could add is in contract B-F91 and section 12.5, row 28. Firmware default 0 | Contract B-D15, B-F91; PARAM |
 | `RC5_OPTION` | 165 | Arm / Emergency Motor Stop on the arm switch. It is stage 2 of the emergency stop. High arms in a pilot mode. Low stops the motors in any mode. Channel 5 is the ExpressLRS arm channel. CHECK 11. Section 12 | Contract B-D10, B-D12, B-F46; AUX; ELRS |
 | `RC6_OPTION` | 0 | The mode channel must have no other function. Default | AUX |
 | `RC7_OPTION` | 18 | LAND Mode. It is stage 1 of the emergency stop: high makes the vehicle land where it is, from any mode. A move away from high puts the FC back in the mode of the mode switch. Before B-D12 it was 0, and before B-D10 it was 31 (Motor Emergency Stop). Options 31 and 165 share one stop flag in the FC, so 31 must not be on any channel. CHECK 11. Section 12 | Contract B-D12, B-F65, B-F46; AUX |
@@ -250,6 +251,11 @@ Notes:
   (stage 2). Section 12 has the behaviour, the pilot's procedure, the
   failure matrix and the bench check. Lint rules R07, R08, R21 and R22 hold
   these lines.
+- The Cubie's side cannot block either stage by RC override (`RC_OPTIONS`
+  bit 1, B-D14, rule R23), and it cannot end a stage 1 landing with a
+  GUIDED mode command (`FLTMODE_GCSBLOCK` 16, B-D15, rule R26). A mode
+  command to RTL or to another mode still ends a landing (section 12.5,
+  rows 27 and 28).
 
 ### 3.4 ESC and motors
 
@@ -322,9 +328,12 @@ An FC failsafe changes the mode. The mission sees a mode that is not GUIDED
 and goes to `ABORT` (T20). The companion does not change the mode back
 ([M10]).
 
-With `MAV_GCS_SYSID` 1 the FC accepts `RC_CHANNELS_OVERRIDE` and
-`MANUAL_CONTROL` only from system 1. A ground station (system 255) cannot
-override RC channels. The companion never sends an override ([F7]). Do not
+With `MAV_GCS_SYSID` 1 the FC takes `RC_CHANNELS_OVERRIDE` and
+`MANUAL_CONTROL` only from system 1. With `RC_OPTIONS` bit 1 (B-D14) it then
+uses none of their channel values, from any system: a ground station
+(system 255) and the companion cannot override RC channels. A message from
+system 1 still counts as a sign of life for the companion-loss failsafe
+(section 11.1). The companion never sends an override ([F7]). Do not
 set `MAV_OPTIONS` bit 0: the FC would then refuse all MAVLink from Mission
 Planner. `check_params.py lint` refuses `MAV_OPTIONS` in the file.
 
@@ -508,6 +517,8 @@ It differs on purpose here:
 | Arm switch | None. The harness pilot uses channel 5 as the mode switch | `RC5_OPTION` 165 on channel 5 | Stage 2 of the emergency stop (B-D10). The FC refuses the mission's arm while the stop is active. The committed harness cannot fly with this line (section 12.6) |
 | `RC7_OPTION` | 7 (`copter.parm`) | 18 | Stage 1 of the emergency stop: LAND (B-D12) |
 | `FS_OPTIONS` | 16 | 24 | A landing continues through a failsafe (B-D12) |
+| `RC_OPTIONS` | 32 (firmware default) | 8738 | The FC ignores RC overrides (B-D14). The committed harness plays the radio by RC override, so with this line its pilot moves nothing. A gate run with the baseline needs the radio on SITL's RC input port (section 12.6) |
+| `FLTMODE_GCSBLOCK` | 0 | 16 | MAVLink cannot select GUIDED (B-D15). The harness and the gate select GUIDED with the RC mode channel; some SITL tests select it with a MAVLink command (`PilotLink.set_mode`) and do not load this line |
 
 Before the first autonomous flight, do one of these: run the SITL gate with
 this file as a defaults file, or set the limits back to the tested values.
@@ -683,11 +694,12 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
 
 ## 10. Validation
 
-`check_params.py` has three checks. None of them talks to an FC.
+`check_params.py` has four checks. Three of them do not talk to an FC. The
+fourth, `fc`, reads a real FC and writes nothing to it (section 6, B-F96).
 
 | Check | What it proves | Needs |
 | --- | --- | --- |
-| `lint` | The file parses, has no duplicate, holds the 25 project rules R01 to R25 (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
+| `lint` | The file parses, has no duplicate, holds the 26 project rules R01 to R26 (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
 | `meta` | Each name is in ArduPilot's parameter metadata for Copter stable-4.7.0 (`apm.pdef.xml`), and each value is in the documented range, is a documented value, or sets only documented bits | The metadata file in `<repo>/_local/ardupilot-pdef/` (git-excluded); `--download` gets it from `autotest.ardupilot.org` |
 | `sitl` | The pinned SITL starts with the file as a defaults file, and each parameter reads back with the file's value | Linux x86-64: `v2/docker/sitl/run.sh shell -c "python deploy/fc/check_params.py sitl"` |
 
@@ -763,6 +775,26 @@ Results on 2026-11-29, after the review of PR #17 (contract B-F86):
 - `sitl`, pinned ArduCopter 4.7.0: 131 parameters read back equal, 0
   differ. 2 are not in SITL: `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`.
 
+Results on 2026-11-29, after decisions B-D14 and B-D15 (contract B-F90,
+B-F91):
+
+- `lint`: 134 parameters, 26 rules, 0 failed. R23 holds `RC_OPTIONS` at
+  8738; the file from before B-D14 (8736) fails it. The new rule R26 holds
+  `FLTMODE_GCSBLOCK` at 16; a file with no such line fails it.
+- `meta`, stable-4.7.0 (the same file hash): 134 names found, 0 failed. 57
+  values checked against a range, 51 against a value list, 18 against a bit
+  list, 8 by name only. The metadata gives `RC_OPTIONS` bit 1 as "Ignore
+  MAVLink Overrides" and `FLTMODE_GCSBLOCK` bit 4 as "Guided" ("Mode can
+  still be accessed via RC or failsafe"). It gives `RC_OVERRIDE_TIME` a
+  range of 0 to 120 s, so a file line with -1 would fail `meta`. The same
+  check against stable-4.7.1: 0 failed.
+- `sitl`, pinned ArduCopter 4.7.0: 132 parameters read back equal, 0
+  differ. 2 are not in SITL: `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`. SITL sent
+  its whole table (1375 parameters). `RC_OPTIONS` reads 8738 and
+  `FLTMODE_GCSBLOCK` reads 16. The slow tests give both lines to SITL
+  through `SitlInstance`, which writes 6 significant digits (B-F69); both
+  values are shorter, so they reach SITL as written.
+
 What these checks do not prove: that a value is right for this vehicle.
 SITL accepts a value that is out of range, and the metadata file lists some
 names that a given firmware build does not have. The real FC is the last
@@ -825,7 +857,9 @@ Facts from the 4.7.0 source (`GCS_MAVLINK::handle_heartbeat`,
 
 - The FC counts a `HEARTBEAT` by its source system ID only. The ID must be
   `MAV_GCS_SYSID`. The MAVLink type and the component ID are not used. An
-  `RC_CHANNELS_OVERRIDE` from that system ID counts too.
+  `RC_CHANNELS_OVERRIDE` or a `MANUAL_CONTROL` from that system ID counts
+  too, also with `RC_OPTIONS` bit 1: the FC drops the channel values, not
+  the sign of life (`GCS_MAVLINK::handle_rc_channels_override`; B-F90).
 - The failsafe is not active until the FC gets a first heartbeat from that
   system ID after power-on.
 - The failsafe starts when the time since the last heartbeat is more than
@@ -1013,9 +1047,12 @@ Cubie needs to start.
    `ABORT`. One lost heartbeat (a 2 s gap) does not start it.
 7. **The SITL harness does not exercise this failsafe.** In SITL mode
    fc_link sends no heartbeat (only the `real_fc` mode does), so the FC
-   never gets a first one. Also, with `MAV_GCS_SYSID` 1 the FC ignores the
-   harness's RC override of the mode switch. A gate run with the baseline
-   as a defaults file (section 5) needs both points solved first.
+   never gets a first one. Also, the FC ignores the harness's RC override
+   of the mode switch: with `MAV_GCS_SYSID` 1 it drops an override from
+   system 255, and with `RC_OPTIONS` 8738 (B-D14) it uses no override from
+   any system. A gate run with the baseline as a defaults file (section 5)
+   needs both points solved first. The harness pilot must then play the
+   radio on SITL's RC input port.
 
 ### 11.6 Restart delay of the companion (contract B-D9)
 
@@ -1089,6 +1126,12 @@ stage needs the Cubie or Wi-Fi.
 | 1: land | 7 high | `RC7_OPTION` 18 (LAND Mode). `FS_OPTIONS` 24: bit 3 keeps a landing through a failsafe. `PILOT_THR_BHV` 0: a throttle stick does not cancel a landing |
 | 2: motor stop | 5 low (the arm switch channel) | `RC5_OPTION` 165 (Arm / Emergency Motor Stop). `DISARM_DELAY` 10. No channel has option 31 |
 
+Two more lines keep the Cubie's side out of the stages. `RC_OPTIONS` 8738
+(bit 1, decision B-D14): the FC uses no RC override, so no MAVLink system
+can hold channel 7 or channel 5 against the radio. `FLTMODE_GCSBLOCK` 16
+(decision B-D15): a MAVLink mode command cannot select GUIDED, so it cannot
+give a landing back to the Cubie's setpoints.
+
 The two stages are Chosen (B-D12). Each channel and each value is
 Provisional. All of this section is from the pinned SITL (ArduCopter 4.7.0)
 and from the 4.7.0 source. Nothing here is Measured on the vehicle.
@@ -1116,7 +1159,9 @@ ends it.
 | High to low or to middle, and the FC is in LAND | The FC goes back to the mode of the mode switch, 0.5 s after it reads the channel. With the mode switch at GUIDED that is GUIDED, in flight too | None |
 | High to low, and the FC is in a different mode | Nothing | None |
 | High, and the mode switch moves | The FC goes to the mode of the new switch position. The landing ends | None |
-| High, and a MAVLink mode command comes (from the Cubie or a ground station) | The FC obeys it. The landing ends | None |
+| High, and a MAVLink mode command to GUIDED comes (from the Cubie or a ground station) | Refused (`FLTMODE_GCSBLOCK` 16, B-D15). The landing continues | `Mode change to Guided failed: GCS entry disabled (FLTMODE_GCSBLOCK)` |
+| High, and a MAVLink mode command to RTL or to a mode other than GUIDED comes | The FC obeys it. The landing ends (12.5, rows 27 and 28) | None |
+| High, and an `RC_CHANNELS_OVERRIDE` comes that holds channel 7 low | No effect (`RC_OPTIONS` bit 1, B-D14). The FC reads the radio | None |
 | High when the FC gets power | LAND 3 s after the start. No arm in LAND. When the mode switch then moves, the FC leaves LAND, and it can be armed and flown with channel 7 still high | `Arm: Land mode not armable` |
 | A radio failsafe is active | The FC does not read the channel. When the link is back, a position that differs from the one before the loss acts | `Radio Failsafe` |
 
@@ -1178,8 +1223,8 @@ the FC reads the new value. The time of the radio link comes on top
 | Stage 2 after stage 1 | Any time after stage 1, also in the same RC frame. No wait is needed for the FC | SITL, channel 5 low 0, 50, 200 and 500 ms after channel 7 high: LAND and the motor stop both came each time (row 36) |
 | Stage 2 without stage 1 | Allowed. Channel 5 low alone stops the motors in each mode | SITL: GUIDED, RTL and LAND (rows 30 to 33), ALT_HOLD (B-F56) |
 | Reset on the ground | First the mode switch out of GUIDED (pilot). Then channel 7 low while channel 5 is low. Channel 5 goes high only after that, not in the same frame. Not sooner than 5 s after a motor stop | SITL, the orders of row 46. With channel 5 high first or in the same frame, the FC tries to arm in LAND, refuses, and does not try again when channel 7 goes low: the arm switch must then go low and high one more time. No order arms the vehicle by surprise |
-| Power-on of the transmitter | Channel 5 low and channel 7 low in the first frames, when the vehicle is on the ground | A channel 5 that comes up high where the FC last saw it low is an arm command: the FC armed in ALT_HOLD 0.3 s after the link came back (row 43). A channel 7 that comes up high puts the FC in LAND |
-| Restart of the transmitter in flight | Channel 5 comes back as it was (high). Channel 7 comes back as it was | Channel 5 low in the first frame back stops the motors after 0.3 s. Channel 7 low after high ends the landing |
+| Power-on of the transmitter | Channel 5 low and channel 7 low in the first frames, when the vehicle is on the ground | A channel 5 that comes up high where the FC last saw it low is an arm command. Since B-D16 the Pocket sends channel 7 high in that frame too: the FC armed in ALT_HOLD and went to LAND in the same heartbeat, 0.34 to 0.36 s after the first frame, and disarmed 2.0 s after the arm, before the motors turned (row 43). Before B-D16, with channel 7 low, it armed in ALT_HOLD and the motors turned at idle 2 s later. A channel 7 that comes up high alone puts the FC in LAND |
+| Restart of the transmitter in flight | Channel 5 comes back as it was (high). Channel 7 comes back high, or as it was; never low where it was high | Channel 5 low in the first frame back stops the motors after 0.3 s. Channel 7 low after high ends the landing. Channel 7 high after low is a LAND request: LAND 0.24 to 0.26 s after the FC read it, also in RTL from the radio failsafe (row 25). High before and after the loss: LAND holds (rows 23 and 76). Since B-D16 the Pocket brings channel 7 back high whenever the arm switch is high |
 | Link loss | The receiver sends nothing to the FC (no frames). It must not send channel 5 low, channel 7 high, or the last values with a "good" flag | The FC then makes its own radio failsafe: RTL, or the landing continues. With "channel 5 low on link loss" each link loss would be a fall |
 | At the launch | Channel 7 low | The FC does not refuse a launch with channel 7 high: when the mode switch moves, it leaves LAND and can be armed (SITL). Then a press gives no stage 1 |
 | Other controls | No stick, trim, mix or second switch moves channel 5 or channel 7 | Lint rules R08, R21 and R25 hold the FC side: one arm channel, one LAND channel, no FC function on a spare channel |
@@ -1189,26 +1234,35 @@ channel 5, and a transmitter cannot know whether the vehicle is in flight.
 The FC cannot help: it treats both cases the same. B-D13 chose "channel 5
 follows the arm switch" for the Pocket, so that a restart in flight stops no
 motor, and it leaves the ground case to the transmitter's switch warning
-and to the pilot (row 43 of 12.5).
+and to the pilot (row 43 of 12.5). Decision B-D16 adds channel 7 high at
+each start with the arm switch high. In flight that makes each restart a
+landing (row 25). On the ground the FC still arms, takes LAND, and disarms
+at the end of its 2 s arming delay (row 43).
 
-The Pocket setup of B-D13 does not give what the tables ask in three more
-cases (`v2/deploy/radio/README.md`, section 3.5):
+The Pocket setup of B-D13 with B-D16 does not give what the tables ask in
+two cases (`v2/deploy/radio/README.md`, sections 3.5 and 3.5.1):
 
-- Power-on with a saved stage 1 latch. Channel 7 is high in the first
-  frames, on purpose. The FC goes to LAND and stays disarmed until the
-  transmitter's reset (row 45).
-- A restart less than 5 s after press 1. Channel 7 comes back low (row 23;
-  point 4 of 12.9).
-- A restart less than 5 s after stage 2. Channel 5 comes back high. If the
-  link is back less than 5 s after the stop, the motors start again (rows
-  64 and 65). Later than that the FC is disarmed and nothing starts (row
-  66). Contract finding B-F84.
+- Power-on with a saved stage 1 latch, or with the arm switch high (B-D16).
+  Channel 7 is high in the first frames, on purpose. The FC goes to LAND
+  and stays disarmed until the transmitter's reset (rows 43, 45 and 70).
+- A restart less than 5 s after stage 2 from the button. Channel 5 comes
+  back high, and since B-D16 channel 7 comes back high too. If the link is
+  back while the FC has not taken the fallen vehicle for landed, the motors
+  start again in LAND (rows 72 and 74). Later than that the FC disarms at
+  the return or before it (rows 71 and 73). Contract findings B-F84 and
+  B-F97. The pilot's rule closes it: after stage 2 from the button, also
+  set the arm switch to disarmed (row 75).
+
+A restart less than 5 s after press 1 is no longer such a case. Before
+B-D16 channel 7 came back low and the landing ended (row 23). Since B-D16
+it comes back high, and LAND held (rows 23 and 76).
 
 **What the transmitter cannot leave to the FC.**
 
 - The FC acts on a change of channel 7, one time. It does not hold LAND
-  against the mode switch, a MAVLink mode command, the fence or a channel 7
-  that goes low. So "stage 1 is active" on the transmitter does not prove
+  against the mode switch, a MAVLink mode command to RTL or to a mode other
+  than GUIDED, the fence or a channel 7 that goes low. A GUIDED command
+  over MAVLink is refused (B-D15). So "stage 1 is active" on the transmitter does not prove
   that the vehicle is landing.
 - To ask for LAND a second time, channel 7 must go low for 0.2 s at least
   and then high again. A low pulse of 0.3 s did that in SITL: LAND came
@@ -1220,14 +1274,19 @@ cases (`v2/deploy/radio/README.md`, section 3.5):
 ### 12.3 The pilot's procedure
 
 The controls, as the FC sees them. The names of the Pocket's switches are in
-`v2/deploy/radio/README.md` (B-D13); they are proposals.
+`v2/deploy/radio/README.md` (B-D13). Decision B-D18 says that they stand for
+now; each assignment stays Provisional.
 
-| Control | Channel | What it does |
-| --- | --- | --- |
-| Stop button, press 1 | 7 goes high and stays high | Stage 1: the vehicle lands where it is |
-| Stop button, press 2 (a new press after a real release, held; B-D13, B-F87) | 5 goes low and stays low | Stage 2: the motors stop, the vehicle falls |
-| Arm switch to "disarmed" | 5 goes low | Stage 2 at once, with no wait. It is also the normal disarm on the ground |
-| Mode switch | 6 | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) |
+| Stage | Do | Result | Channel |
+| --- | --- | --- | --- |
+| In flight | Tap the stop button and let go | Stage 1: the vehicle lands | 7 goes high and stays high |
+| Stage 1 | Move no other switch | The vehicle keeps landing | None |
+| Stage 1 | Let go, then press and hold the stop button, 2 s or more after the tap | Stage 2: the motors stop | 5 goes low and stays low |
+| Any stage | Arm switch to disarmed | The motors stop at once | 5 goes low |
+| Stage 2 from the button | Also set the arm switch to disarmed | The motors stay stopped after a transmitter restart | 5 stays low |
+| Transmitter restart in flight | Move no switch. Press RTN on each screen. The button starts again: tap = land, then let go, press and hold = motor stop | Stage 1: the vehicle lands (B-D16). The first press never stops the motors | 7 high in the first frame |
+| On the ground, after a stop | Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more | The stop is cleared (the reset) | 7 low, 5 follows the arm switch |
+| Normal flight | Mode switch | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) | 6 |
 
 **Before power.** Transmitter on. Arm switch at "disarmed". Mode switch at
 ALT_HOLD. Throttle low. The transmitter must show no active stage. Then
@@ -1282,18 +1341,21 @@ to ALT_HOLD for any reason, the centre is a hover.
 
 **Emergency.**
 
-1. Press the stop button one time (stage 1). The FC goes to LAND 0.2 to
+1. Tap the stop button and let go (stage 1). The FC goes to LAND 0.2 to
    0.3 s after it reads the channel. The vehicle stops and goes down at
    0.5 m/s. From the search altitude of 10 m it is on the ground after
    20 s, and the FC disarms 2.4 s later (SITL). The roll and pitch sticks
    still move the vehicle sideways: 0.76 m/s with the roll stick at
    1800 us (SITL). The
    throttle stick does nothing.
-2. Only if the vehicle must come down now: stage 2. Use the second press of
-   the button (B-D13, B-F87: let the button go for 0.5 s, then press and
-   hold it with no break until the motors stop, 0.6 to 0.7 s; not sooner
-   than 2 s after press 1), or the arm switch at once. The motors stop 0.2 to 0.3 s after
-   the FC reads the channel, in each mode.
+2. Only if the vehicle must come down now: stage 2. Let go, then press and
+   hold the stop button, 2 s or more after the tap (B-D13, B-F87: the
+   button up for half a second first, then held with no break until the
+   siren, about 0.5 s). Or set the arm switch to disarmed: the motors stop
+   at once, with no wait. The motors stop 0.2 to 0.3 s after the FC reads
+   the channel, in each mode.
+3. After stage 2 from the button, also set the arm switch to disarmed. The
+   motors then stay stopped after a transmitter restart (rows 72 and 75).
 
 **What stage 2 costs.** The vehicle falls. In SITL it hit the ground 1.9 s
 after the stop from 10 m, at 11.8 m/s, and 1.4 s after the stop from 6 m, at
@@ -1304,24 +1366,31 @@ smaller harm.
 
 **During stage 1.**
 
-- Do not move the mode switch. The FC leaves LAND for the mode of the new
-  position, channel 7 stays high, and LAND does not come back (12.5).
+- Move no other switch. A move of the mode switch makes the FC leave LAND
+  for the mode of the new position, channel 7 stays high, and LAND does not
+  come back (12.5).
 - Do not press the button again, unless the vehicle must fall.
-- Watch the vehicle. It must go down. A fence breach, a mode command over
-  MAVLink or a transmitter that restarted can end the landing (12.5). If
-  the vehicle stops its descent or flies away: land it by hand (mode switch
-  to ALT_HOLD), or let it come home (mode switch to RTL), or use stage 2.
-  With the one-button logic of B-D13 the next held press after a real
-  release is stage 2, not a new stage 1, as long as the transmitter still
-  holds stage 1.
+- Watch the vehicle. It must go down. A fence breach or a mode command over
+  MAVLink (RTL, or a mode other than GUIDED; B-D15 blocks GUIDED) can end
+  the landing (12.5). A transmitter restart with the arm switch high does
+  not: since B-D16 the transmitter comes back in stage 1, and LAND held
+  through the gap and after it (rows 23 and 76). If the vehicle stops its
+  descent or flies away: land it by hand (mode switch to ALT_HOLD), or let
+  it come home (mode switch to RTL), or use stage 2.
+- The next press after a release is stage 2 (let go, then press and hold,
+  2 s or more after the tap), as long as the transmitter holds stage 1. After a transmitter restart
+  the button starts again: the first press is the tap, also when it is
+  held, and it never stops the motors. Then let go, press and hold for
+  stage 2.
 
 **After a stage 1 landing.** The FC is disarmed and in LAND. It does not arm
 in LAND.
 
 1. Mode switch to ALT_HOLD. Do this first.
-2. Arm switch to "disarmed". Throttle low.
-3. Reset the transmitter's stop state (B-D13: 6 s). Channel 7 goes low, and
-   the FC goes to the mode of the mode switch.
+2. Arm switch to disarmed. Throttle low. Hands off the button.
+3. Wait for the tone (6 s), then 5 s more: the stop is cleared (the reset,
+   B-D13). Channel 7 goes low, and the FC goes to the mode of the mode
+   switch.
 
 Step 1 matters. With the mode switch still at GUIDED the FC goes back to
 GUIDED when channel 7 goes low. With the arm switch high a MAVLink arm then
@@ -1335,7 +1404,12 @@ loss. When the link is back, the FC acts on the channel values of that
 moment: channel 5 low stops the motors, a channel 7 that is high where it
 was low starts a landing, and a channel 7 that is low where it was high ends
 a landing (12.5). So do not move the arm switch during a link loss, unless
-the vehicle must fall when the link comes back.
+the vehicle must fall when the link comes back. If the link loss was a
+transmitter restart with the arm switch high, the transmitter comes back
+in stage 1 (B-D16): the vehicle lands where it is, also when no stage was
+active before. In SITL the FC went from RTL to LAND 0.24 to 0.26 s after it
+read channel 7 (row 25). Move no switch, and press RTN on each screen (the
+rule table).
 
 The mode switch stays the normal abort (RTL, [M11]). Stage 1 is for "land
 here, now". Stage 2 is the last resort.
@@ -1355,8 +1429,9 @@ A ground station or the transmitter's telemetry shows the FC mode.
 5. Arm switch low: the motors stop at once. Wait for the disarm (5 s or
    less). If the motors do not stop at once, do not fly.
 6. Before the launch, make sure again that the transmitter shows no active
-   stage. The FC does not refuse a launch with channel 7 high (12.5), and
-   the first press in flight would then be stage 2.
+   stage. The FC does not refuse a launch with channel 7 high (12.5). The
+   button would then give no stage 1 in flight: the first press does
+   nothing, or it is stage 2 (row 52).
 
 ### 12.5 The failure matrix
 
@@ -1367,7 +1442,10 @@ default quad, 2 runs that agree unless the row says something different.
 "Series" is a channel series of B-D13's reference model, played the same
 way (fixture `f_radio_estop_sequences.json` at commit 30b2635; the press
 rule of B-F87 came later and changed the channel output of none of the 26
-series, only the fixture's `contract_sha256` line). "Source" is
+series, only the fixture's `contract_sha256` line). Rows 23, 25, 43 and 70
+to 76 use the fixture as decision B-D16 wrote it (30 series, commit
+2a4a4c6, contract B-F93), with the baseline of 2026-11-29 (`RC_OPTIONS`
+8738, `FLTMODE_GCSBLOCK` 16). "Source" is
 the ArduCopter 4.7.0 source (tag `Copter-4.7.0`), read and not run. Times
 are FC time from the FC's first read of the new channel value. Nothing is
 Measured.
@@ -1409,13 +1487,13 @@ one time (12.1).
 | 20 | Channel 7 goes low again in the landing; mode switch at GUIDED; the Cubie alive and silent, as the mission is after T20 | GUIDED 0.48 s later. The vehicle stops its descent and hovers in GUIDED (20 s seen, armed). Nothing brings it down but the pilot | Works in GUIDED (row 31) | SITL, 2 runs |
 | 21 | The same, and the Cubie sends setpoints again (a faulty Cubie; the mission does not) | GUIDED 0.48 s later. The vehicle follows the setpoints: 2.0 m/s after 5 s | Works in GUIDED | SITL, 2 runs |
 | 22 | The same, and the Cubie stopped before (`GCS Failsafe - Continuing Landing` seen) | GUIDED 0.40 to 0.44 s later. The vehicle hovers in GUIDED with no Cubie (20 s seen). No RTL: the companion-loss failsafe acts one time, when it starts (B-F34) | Works in GUIDED | SITL, 2 runs |
-| 23 | The transmitter restarts 2 s after press 1 and comes back with channel 7 low (`tx_restart_stage_1_lost`) | The landing continues in the loss. GUIDED 0.48 s after the link is back. The vehicle hovers. A new press gives LAND again after 0.28 s | Channel 5 high in the first frame back stops nothing | Series, 2 runs |
+| 23 | The transmitter restarts 2 s after press 1, before the latch is on its card (`tx_restart_stage_1_lost`). Since B-D16 it comes back in stage 1: channel 7 high in the first frame, as before the loss | The landing continues in the loss (`Radio Failsafe - Continuing Landing`) and after it. No mode but LAND for the 6 s and 12 s that the runs went on after the return; the vehicle still went down (from 12 m). Before B-D16 the series came back with channel 7 low: GUIDED 0.48 s after the link was back, the vehicle hovered, and a new press gave LAND again after 0.28 s | Channel 5 high in the first frame back stops nothing. The press 4 s after the restart is the first press since the start: no stage 2, channel 5 stays high | Series, 2 runs (B-D16 fixture); before B-D16: series, 2 runs |
 | 24 | The transmitter restarts 8 s after press 1, or is switched off and on, and comes back with channel 7 high (`tx_restart_stage_1_kept`, `tx_off_and_on_stage_1`) | The landing continues in the loss and after it. The vehicle lands and the FC disarms | Channel 5 high in the first frame back stops nothing | Series, 2 runs each |
-| 25 | The transmitter restarts in a GUIDED flight with no stop (`tx_restart_idle`) | Not asked. The FC flies RTL in the loss and stays in RTL after it. It lands at home | Channel 5 high in the first frame back stops nothing and arms nothing | Series, 2 runs |
+| 25 | The transmitter restarts in a GUIDED flight with no stop (`tx_restart_idle`). Since B-D16 it comes back in stage 1: channel 7 high where it was low | Asked by the restart. RTL in the loss (`Radio Failsafe`). When the link is back: `Radio Failsafe Cleared`, then LAND 0.24 to 0.26 s after the FC read channel 7. The vehicle lands where it is. Before B-D16 the FC stayed in RTL after the loss and landed at home | Channel 5 high in the first frame back stops nothing and arms nothing | Series, 2 runs; the slow test `test_bd13_..._fixture[tx_restart_idle]`, 3 runs |
 | 26 | The pilot moves the mode switch in the landing (`mode_switch_moved_in_stage_1`; also in an ALT_HOLD flight) | The FC goes to the mode of the new position 0.18 s later: ALT_HOLD, then RTL. Channel 7 stays high. LAND does not come back | Works in each mode | Series, 2 runs; SITL, 2 runs |
-| 27 | A MAVLink mode command after stage 1: RTL or GUIDED from the Cubie's system ID, RTL from a ground station | The FC obeys each one. The landing ends | Works in each mode | SITL, 2 runs |
-| 28 | The same with `FLTMODE_GCSBLOCK` set for GUIDED (not in the baseline) | GUIDED over MAVLink is refused, from the Cubie's ID and from a ground station. RTL and LAND over MAVLink still pass (the parameter cannot block them). The mode switch still selects GUIDED | Not tested here | SITL, 2 runs (the scratch value reached SITL as 16777200, bits 4 to 23) |
-| 29 | A faulty Cubie sends `RC_CHANNELS_OVERRIDE` as system 1: channel 7 low, channel 5 high (B-F59) | **Blocked.** The FC reads the override and not the radio. GUIDED stays. An override that starts in a landing ends it (GUIDED after 0.5 s). The radio acts again 3.1 s after the last override. With `RC_OPTIONS` bit 1 (8738, not in the baseline) the FC ignores the overrides and stage 1 acts | **Blocked** in the same way: the motors run. With `RC_OPTIONS` bit 1 stage 2 acts | SITL, 2 runs each way |
+| 27 | A MAVLink mode command after stage 1, with `FLTMODE_GCSBLOCK` 16 (B-D15): GUIDED, and RTL, from the Cubie's system ID and from a ground station | GUIDED is refused from both IDs (`Mode change to Guided failed: GCS entry disabled (FLTMODE_GCSBLOCK)`, `COMMAND_ACK` failed). LAND stays and the descent goes on (6.0 m to 5.6 m in the 2 s after the command). RTL from either ID: the FC obeys, and the landing ends. LAND over MAVLink then passes from either ID. Before B-D15 (no line, firmware default 0) GUIDED from either ID ended the landing, and the vehicle hovered in GUIDED | Works in each mode | SITL, 2 runs (2026-11-29, the baseline of this date); the slow test `test_bd15_...`, 3 runs; with 0: 1 run, and the runs of B-F69 |
+| 28 | A MAVLink mode command from the Cubie's system ID to each other mode, in a stage 1 landing at 20 m, with the baseline | 13 modes end the landing: STABILIZE, ACRO, ALT_HOLD, LOITER, CIRCLE, DRIFT, SPORT, POSHOLD, BRAKE, AVOID_ADSB, GUIDED_NOGPS, SMART_RTL and ZIGZAG. In this state the FC refused AUTO, FLIP, AUTOTUNE, THROW, FLOWHOLD, FOLLOW, SYSTEMID and TURTLE (`init failed`) and AUTO_RTL (no return path); GUIDED is refused by the mask. Other bits of `FLTMODE_GCSBLOCK` can block each of the 13; RTL and LAND have no bit (contract B-F91). Before B-D15 this row held the scratch run of the GUIDED bit, which is row 27 now | Not tested here | SITL, 1 run (scratch) |
+| 29 | A faulty Cubie sends `RC_CHANNELS_OVERRIDE` as system 1 on SERIAL1, and a ground station the same as system 255: channel 7 low, channel 5 high, 5 Hz each (B-F59). With `RC_OPTIONS` 8738 (B-D14) | **Acts.** The FC reads the radio, not the override: LAND 0.26 s after the FC read channel 7, and LAND stays while the overrides run. Before B-D14 (8736): **blocked**. The FC read 1000 us on channel 7 and stayed in GUIDED, and the radio acted 3.06 s after the last override. An override that starts in a landing then ended it (GUIDED after 0.5 s) | **Acts**: motor outputs at the stop value 0.28 to 0.30 s after the FC read channel 5. With 8736: blocked, the motors ran, and they stopped 3.08 s after the last override. On the ground in ALT_HOLD with the arm switch low, an override of channel 5 from system 1 arms nothing; with 8736 the FC armed 0.26 s after the first override | SITL, 2 runs each way (scratch, 2026-11-29); the slow test `test_bd14_...`, 3 runs. The override from system 255 is dropped in both cases (`MAV_GCS_SYSID` 1) |
 
 To ask for LAND a second time, channel 7 must go low and high again. A low
 pulse of 0.3 s gave LAND again 0.6 s after the start of the pulse, after a
@@ -1444,7 +1522,7 @@ pulse cost 0.1 s in GUIDED and no height (SITL, 2 runs each).
 | 40 | Channel 7 high when the FC gets power | LAND 2.7 s after the start. No arm in LAND (`Arm: Land mode not armable`). The pre-arm check stays good. When the mode switch moves to GUIDED the FC goes to GUIDED, a MAVLink arm passes, and the vehicle flew with channel 7 high. The first low-to-high change in flight then gave LAND | SITL, 2 runs |
 | 41 | Channel 7 goes high on the ground, disarmed | LAND. The arm switch and a MAVLink arm are refused. A forced MAVLink arm passes, and the FC disarms again 2 s later. When the mode switch moves, the FC leaves LAND: in GUIDED a MAVLink arm passes, in ALT_HOLD the arm switch arms. Channel 7 at the middle does nothing, and high to middle ends LAND | SITL, 2 runs |
 | 42 | After a stage 1 landing: channel 7 low again, mode switch still at GUIDED, arm switch high, throttle low | GUIDED 0.5 s later. A MAVLink arm then passes | SITL, 2 runs |
-| 43 | The transmitter comes on with the arm switch high; the FC is disarmed and saw channel 5 low before (`power_on_arm_high`) | **The FC arms in ALT_HOLD** 0.3 s after the link is back (`Arming motors`). The motors turn at idle 2 s later. With the throttle low the FC disarms 10 s after an arm on the ground (B-F57; the series ends before that) | Series, 2 runs |
+| 43 | The transmitter comes on with the arm switch high; the FC is disarmed in ALT_HOLD and saw channel 5 low before (`power_on_arm_high`). Since B-D16 channel 7 is high in the first frame too | **The FC still arms.** `Arming motors` and LAND come in the same heartbeat, 0.34 to 0.36 s after the first frame: channel 5 acts first (the arm in ALT_HOLD), then channel 7. In LAND on the ground the FC disarms 2.0 s after the arm (`Disarming motors`). The motor outputs stayed at the stop value in both runs. Source: after an arm the motors wait 2 s (`ARMING_DELAY_SEC`), and LAND disarms a landed vehicle when the motors reach ground idle (`ModeLand`), so the disarm comes before the idle. Before B-D16 (channel 7 low): armed in ALT_HOLD, the motors turned at idle 2 s later, and the FC disarmed 10 s after the arm with the throttle low (B-F57) | Series, 2 runs each way |
 | 44 | The reset after both stages (`reset_on_the_ground`): channel 7 low 8.9 s after the stop, channel 5 high 4.5 s later, mode switch at GUIDED | The FC disarmed 5.0 s after the stop. At the reset it goes to GUIDED and stays disarmed. Channel 5 high does not arm (`Arm: Guided mode not armable`) | Series, 2 runs |
 | 45 | A press on the ground with the arm switch low, and saved latches at power-on (`ground_button_test`, `power_on_latches_saved`) | LAND 0.2 to 0.3 s after channel 7 high. ALT_HOLD 0.5 s after channel 7 low. Disarmed all the time | Series, 2 runs each |
 | 46 | The order of the reset, channel 7 high and channel 5 low before | Channel 7 low, then channel 5 high: in ALT_HOLD the FC arms; in GUIDED it does not, and a MAVLink arm passes. Channel 5 high first, or both in one frame: the FC refuses the arm in LAND and does not try again when LAND ends. The arm switch must go low and high one more time. No order arms the FC in GUIDED by itself | SITL, 2 runs |
@@ -1456,10 +1534,10 @@ pulse cost 0.1 s in GUIDED and no height (SITL, 2 runs each).
 | 47 | The Cubie stops, hangs or restarts | Works | Works | Rows 4, 11, 33 |
 | 48 | Wi-Fi is lost | Works. Wi-Fi is not in the path of either stage | Works | By design (B-D6); no test needs Wi-Fi |
 | 49 | The Cubie's software sends what its code can send, at a wrong time: setpoints, an RTL request, a LAND request | Setpoints and a LAND request do nothing in LAND. An RTL request ends the landing (row 27). The mission sends RTL only while its newest snapshot says GUIDED ([M10]), so this needs the request and the press inside one snapshot age | Works | Row 1, row 27; the mission code |
-| 50 | The Cubie's software sends frames that no code of ours sends: an RC override, a GUIDED mode command, a parameter write | An RC override blocks it (row 29). A GUIDED command ends it (row 27). `RC_OPTIONS` bit 1 and `FLTMODE_GCSBLOCK` close these two; neither is in the baseline. A parameter write was not tested: no test here writes a parameter | An RC override blocks it (row 29) | Rows 27 to 29 |
+| 50 | The Cubie's software sends frames that no code of ours sends: an RC override, a GUIDED mode command, a mode command to another mode, a parameter write | An RC override has no effect (row 29, `RC_OPTIONS` 8738, B-D14). A GUIDED command is refused (row 27, `FLTMODE_GCSBLOCK` 16, B-D15). A command to RTL or to one of the 13 modes of row 28 still ends the landing. A parameter write was not tested: no test here writes a parameter, and a write can change both lines | An RC override has no effect (row 29). Overrides from system 1 still count as a sign of life of the Cubie and, by the source, as a new radio frame (contract B-F90) | Rows 27 to 29 |
 | 51 | The stop button or its logic is dead: channel 7 never goes high | Lost. The mode switch still gives RTL | Works from the arm switch | Rows 31, 32 |
-| 52 | Channel 7 is high already at the launch | Lost, and the FC does not show it (row 40). With the logic of B-D13 the first press in flight is then stage 2 | Works | Row 40 |
-| 53 | Channel 7 goes low in the landing: a logic fault, a transmitter restart | Lost: rows 20 to 23. A new low-to-high change gives it again | Works | Rows 20 to 23 |
+| 52 | Channel 7 is high already at the launch | Lost, and the FC does not show it (row 40). With the logic of B-D13 the next press after a release is then stage 2. When stage 1 came from the transmitter's start (B-D16) or from its card, the first press since that start is the tap and gives nothing (B-F93) | Works | Row 40 |
+| 53 | Channel 7 goes low in the landing: a logic fault; before B-D16 also a transmitter restart less than 5 s after press 1 | Lost: rows 20 to 22. A new low-to-high change gives it again. Since B-D16 a restart with the arm switch high brings channel 7 back high, and LAND held (rows 23 and 76) | Works | Rows 20 to 23, 76 |
 | 54 | The arm switch is stuck at "armed": channel 5 never goes low | Works. The FC disarms by itself after the landing | Lost | Row 2 |
 | 55 | Channel 5 goes low by a fault, for 0.2 s or more | Not needed | It acts: the vehicle falls. Under 0.2 s nothing happens (row 39) | Row 39 |
 | 56 | The radio link is lost | A landing that runs continues. A new stage 1 cannot start: the FC flies RTL | Lost for the time of the loss (row 34) | Rows 13, 34, 37 |
@@ -1476,9 +1554,9 @@ to 67 are scratch series; they are not in the fixture.
 | # | Case | Stage 1 | Stage 2 | Evidence |
 | --- | --- | --- | --- | --- |
 | 63 | Both stages from the button, then the transmitter restarts 8 s after stage 2 and comes back with channel 5 low and channel 7 high (`tx_restart_stage_2_kept`) | LAND 0.28 s after channel 7 | Stop 0.28 s after channel 5. The FC disarmed 5.0 s after the stop, before the loss. In the loss: `Radio Failsafe - Disarming`. After the loss nothing changed: disarmed, motors stopped | Series, 2 runs |
-| 64 | A stage 2 latch that is lost, link back inside the 5 s. Stage 2 in a GUIDED hover at 10 m; the radio failsafe starts 0.5 s later, in the fall; the link is back 2 s, or 4 s, after the stop command with channel 5 high and channel 7 low | Not used | **The motors start again**, 0.28 to 0.30 s after the link is back. The FC is still armed, and it is in RTL from the radio failsafe. In SITL the vehicle had hit the ground at 11.8 m/s; it took off again and flew RTL (it rose to 9.6 m in the 15 s that the run went on) | SITL, 2 runs each |
-| 65 | The same, and the radio failsafe starts 3 s after the stop, with the vehicle on the ground; link back 4 s after the stop | Not used | **The motors start again**, 0.30 s after the link is back. The failsafe did not disarm: the FC had not taken the stopped vehicle for landed (`Radio Failsafe`, RTL). The motors ran for 11.4 s; the vehicle rose 0.5 m, came down, and the FC disarmed | SITL, 2 runs |
-| 66 | The same, link back 7 s after the stop (failsafe 0.5 s and 3 s after the stop) | Not used | The motors stay stopped. The FC disarmed 5.0 s after the stop, in the radio failsafe: the disarm time of the stop runs in a failsafe too. Channel 5 high after that does not arm (`Arm: RTL mode not armable`) | SITL, 2 runs each |
+| 64 | A stage 2 latch that is lost, link back inside the 5 s, before B-D16. Stage 2 in a GUIDED hover at 10 m; the radio failsafe starts 0.5 s later, in the fall; the link is back 2 s, or 4 s, after the stop command with channel 5 high and channel 7 low. Since B-D16 the Pocket brings channel 7 back high in this case: rows 71 to 74 | Not used | **The motors start again**, 0.28 to 0.30 s after the link is back. The FC is still armed, and it is in RTL from the radio failsafe. In SITL the vehicle had hit the ground at 11.8 m/s; it took off again and flew RTL (it rose to 9.6 m in the 15 s that the run went on) | SITL, 2 runs each |
+| 65 | The same (before B-D16), and the radio failsafe starts 3 s after the stop, with the vehicle on the ground; link back 4 s after the stop | Not used | **The motors start again**, 0.30 s after the link is back. The failsafe did not disarm: the FC had not taken the stopped vehicle for landed (`Radio Failsafe`, RTL). The motors ran for 11.4 s; the vehicle rose 0.5 m, came down, and the FC disarmed | SITL, 2 runs |
+| 66 | The same (before B-D16), link back 7 s after the stop (failsafe 0.5 s and 3 s after the stop) | Not used | The motors stay stopped. The FC disarmed 5.0 s after the stop, in the radio failsafe: the disarm time of the stop runs in a failsafe too. Channel 5 high after that does not arm (`Arm: RTL mode not armable`) | SITL, 2 runs each |
 | 67 | A LAND slot on the mode channel (`FLTMODE5` 9, scratch value): channel 6 to the slot and channel 7 high, 14, 60 and 160 ms apart, in both orders; then both back, in both orders | One mode change to LAND each time, 0.20 to 0.27 s after the first of the two channels. No other mode between. Back: one change to GUIDED. The FC saw the two changes 0 to 20, 40 to 60 and 140 to 160 ms apart | Not used | SITL, 2 runs each gap, speedup 1 |
 
 **Rows added after the review of PR #17 (B-F86).** A fence action first,
@@ -1499,9 +1577,35 @@ latch (a restart less than 5 s after stage 2, B-F81), and a transmitter that
 is back on the air inside the same 5 s. Stage 2 from the arm switch is not
 in this case: the switch stays low over a restart.
 
-**The other series of the fixture.** The fixture has 26 series. 16 are in
-the rows above. The other 10 were played on 2026-11-29 in the follow-up,
-2 runs each; each pair agreed.
+Since B-D16 the Pocket brings channel 7 back high in this case too, so the
+FC stays in LAND instead of going to RTL (rows 71 to 74). LAND does not stop
+the motors. They start again when the link is back before the FC has taken
+the fallen vehicle for landed: on the ground they ran for 3.0 to 3.9 s, up
+to 1522 us, before LAND disarmed (row 72). Hover is about 1550 us. When the
+link was back in the fall, they started in the fall, did not stop it, and
+ran 4.1 s from the restart (row 74). The vehicle did not fly away in any
+run, as it did in RTL (row 64). The pilot's rule closes the case: after
+stage 2 from the button, also set the arm switch to disarmed (row 75).
+
+**Rows added for decision B-D16, 2026-11-29.** The new series of the
+fixture (B-F93) and three scratch variants of `tx_restart_stage_2_lost`
+with an earlier link return, played as above. Contract finding B-F97.
+
+| # | Case | Stage 1 | Stage 2 | Evidence |
+| --- | --- | --- | --- | --- |
+| 70 | Power-on on the ground with the arm switch high, then the reset (`power_on_arm_high_then_reset`): channel 5 low 2 s after the start, channel 7 low at 8.0 s, channel 5 high at 12.0 s; mode switch at ALT_HOLD | LAND at the start, as row 43. At the reset: ALT_HOLD 0.40 to 0.50 s after the FC read channel 7 low. Disarmed | Channel 5 low 2 s after the start: the outputs stay at the stop value, and the FC disarms 4.9 s after its arm (on the ground the time since the arm counts). After the reset, channel 5 high arms in ALT_HOLD 0.22 to 0.24 s after the read: the pilot's normal arm, no new stage 1. Idle 2.0 s later; disarm 9.9 s after the arm with the throttle low | Series, 2 runs |
+| 71 | Both stages from the button, then a restart 1.4 s after stage 2; the link is back 5.4 s after the stop with channel 5 high and channel 7 high (`tx_restart_stage_2_lost`, the fixture's times) | LAND 0.22 to 0.24 s after channel 7. `Radio Failsafe - Continuing Landing` in the fall | Stop 0.22 to 0.24 s after channel 5; the vehicle hit the ground at 10.9 m/s. The FC disarmed 5.0 s after the stop, 0.16 to 0.18 s before the link was back. Then `Arm: Land mode not armable`; the motors stay stopped. The margin depends on the restart time of a real transmitter | Series, 2 runs |
+| 72 | The same, link back 2 s after the stop command; the vehicle is on the ground (scratch variant) | LAND all the time | **The motors start again**, 0.34 s after the FC read channel 5 high. The vehicle stays on the ground. The outputs rose to 1522 us about 0.8 s after the start (2 runs with an output record), then held near 1160 us. LAND disarmed the vehicle 3.0 s (3 runs) and 3.9 s (1 run) after the start | SITL, 4 runs |
+| 73 | The same, link back 4 s after the stop command (scratch variant) | LAND all the time | The FC disarmed 0.32 to 0.34 s after it read channel 5 high (`Disarming motors`, 4.1 s after the stop). No output above the stop value was seen (50 Hz) | SITL, 2 runs |
+| 74 | The same from a hover at 30 m, link back 2 s after the stop command, in the fall (scratch variant) | LAND all the time | **The motors start again** in the fall, about 5 m above the ground, 0.34 s after the read. They do not stop the fall: the vehicle hit the ground 0.3 s later at 15.1 m/s. The outputs peaked at 1801 to 1802 us; the vehicle bounced once; the motors ran 4.1 s from the restart, then LAND disarmed | SITL, 2 runs |
+| 75 | The same as row 71 with the arm switch set to disarmed after the siren (`tx_restart_stage_2_lost_arm_low`), link back 5.4 s (the fixture) and 2 s (scratch variant) after the stop: channel 5 low and channel 7 low | Channel 7 low where it was high: the FC leaves LAND for GUIDED (the mode switch), 0.44 s (5.4 s case) and 0.52 s (2 s case) after its read | The motors stay stopped. At 5.4 s the FC was disarmed already. At 2 s it was in GUIDED, armed, with the outputs at the stop value, until it disarmed 5.0 s after the stop | Series, 2 runs; SITL, 2 runs |
+| 76 | A watchdog restart 1 s after press 1: no frames for 0.3 s, then channel 7 high again (`tx_watchdog_restart_stage_1`) | Gap as a radio failsafe (throttle channel): `Radio Failsafe - Continuing Landing` 0.02 to 0.04 s after the gap started, `Radio Failsafe Cleared` 0.02 to 0.04 s after the return. LAND held; the descent waited about 3 s (a landing under 4 s old). Gap as held frames (SITL repeats the last values): no message, no mode change, the descent went on at 0.5 m/s. A real gap of 0.3 s is shorter than `RC_FS_TIMEOUT` (1 s), so the FC makes no radio failsafe (source, `Copter::read_radio`): the second play is the closer one | Channel 5 high before and after: nothing | Series, 2 runs each way |
+
+**The other series of the fixture.** The fixture had 26 series then. 16 are
+in the rows above. The other 10 were played on 2026-11-29 in the follow-up,
+2 runs each; each pair agreed. Since B-D16 the fixture has 30 series: three
+changed their channels (rows 23, 25 and 43), four are new (rows 70, 71, 75
+and 76), and the other 23 did not change (B-F93).
 
 | Series | What the FC did | Same as row |
 | --- | --- | --- |
@@ -1570,11 +1674,12 @@ changed copy of the file: with `FS_OPTIONS` 16 the FC said `GCS Failsafe`
 and not `Continuing Landing`, and with `RC7_OPTION` 0 the mode stayed
 GUIDED.
 
-**The slow tests after the review of PR #17 (B-F86).** The file has four
-slow SITL tests now. Each one plays the radio on SITL's RC input port, with
-the same baseline lines in the defaults file: the switch lines, the radio
-lines, `RC_OPTIONS`, the radio failsafe lines, the five companion-loss lines
-and `FENCE_OPTIONS`. Each bound on a time is on the FC's own clock (the
+**The slow tests after the review of PR #17 (B-F86).** The file had four
+slow SITL tests then, and has six since B-D14 and B-D15 (below). Each one
+plays the radio on SITL's RC input port, with the same baseline lines in
+the defaults file: the switch lines, the radio lines, `RC_OPTIONS`, the
+radio failsafe lines, the five companion-loss lines and `FENCE_OPTIONS`.
+Since B-D15 the radio lines include `FLTMODE_GCSBLOCK`. Each bound on a time is on the FC's own clock (the
 `time_boot_ms` of `RC_CHANNELS` and the `time_usec` of `SERVO_OUTPUT_RAW`).
 Wall-clock waits are left only as guards against an FC that stopped.
 
@@ -1600,6 +1705,51 @@ Debts that stay: the whole file is not the defaults file of a slow test
 (its battery, sensor and tuning lines change how SITL runs, section 10); a
 gap in a series is played as a radio failsafe by the throttle channel; and
 24 of the 26 series are still shown by scratch runs only (12.5).
+
+**The slow tests of B-D14 and B-D15, 2026-11-29.** Two new tests, with the
+same defaults lines as above (`RC_OPTIONS` 8738, `FLTMODE_GCSBLOCK` 16). A
+stand-in for a faulty Cubie on SERIAL1 sends fc_link's heartbeat (system 1,
+component 191) at 1 Hz and the frames that no code of ours sends. A ground
+station on SERIAL0 is system 255. After the change of the two lines the
+four older slow tests passed again (71.5, 64.6, 60.3 and 62.4 s), and so
+did the slow test of B-D5 (62.0 s).
+
+| Test | What it pins | Run time, 3 runs |
+| --- | --- | --- |
+| `test_bd14_sitl_rc_overrides_from_the_cubie_and_a_ground_station_block_no_stage` | On the ground in ALT_HOLD with the arm switch low, an override of channel 5 to high from system 1 arms nothing, and the FC reads channel 5 low. In a GUIDED hover, overrides from system 1 and system 255 (channel 7 low, channel 5 high, 5 Hz) do not block stage 1 (LAND within 1 s of the FC's read, and LAND stays) or stage 2 (motor outputs at the stop value within 1 s; the FC disarms after half of `DISARM_DELAY`) | 60.8, 60.7, 60.7 s |
+| `test_bd15_sitl_mavlink_cannot_select_guided_and_the_mode_switch_can` | GUIDED over MAVLink is refused from system 1 and from system 255 (a command, and a `SET_MODE` message) on the ground, in RTL and in a stage 1 landing, with the FC's message and a failed `COMMAND_ACK`. The landing stays and goes down. The mode switch selects GUIDED on the ground and in flight. RTL and LAND over MAVLink pass from both IDs | 55.6, 55.6, 55.7 s |
+
+Negative controls, scratch, against a changed copy of the lines. With
+`RC_OPTIONS` 8736 (2 runs): the override of channel 5 armed the vehicle
+0.26 s after it started, stage 1 and stage 2 were blocked, and the radio
+acted 3.06 s (LAND) and 3.08 s (stop) after the last override. With
+`FLTMODE_GCSBLOCK` 0 (1 run): GUIDED passed from both IDs on the ground and
+in the landing, and the vehicle hovered in GUIDED. The first run of the
+B-D15 test failed on a text match of the test itself (the FC writes
+"Guided", not "GUIDED"); the test was fixed before the three runs above.
+
+**The series of decision B-D16, 2026-11-29.** The seven changed and new
+series of the fixture (B-F93), 2 runs each, and three scratch variants of
+`tx_restart_stage_2_lost` with an earlier link return (2 to 4 runs each).
+The defaults lines are those of the slow tests above. The radio was SITL's
+RC input port. A flight series started from a GUIDED hover (10 m; 12 m for
+`tx_restart_stage_1_lost`, 30 m for the variant in the fall) with the
+throttle stick at centre. A ground series started disarmed in ALT_HOLD, and
+the transmitter's power-on was played as a radio failsafe of 3 s by the
+throttle channel. A gap was a radio failsafe by the throttle channel, as
+before; the watchdog series was also played with held frames. The results
+are rows 23, 25, 43 and 70 to 76 of 12.5, and contract finding B-F97. The
+scratch scripts are not in the repo.
+
+The slow test `test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture`
+has a third case since B-D16: `tx_restart_idle`. Its only channel 7 rise is
+the first frame after the gap, so the test fails at its own check of the
+series if a later fixture loses B-D16 (checked with a changed copy of the
+series, no SITL needed). It passed 3 times (61.7 s each).
+`tx_restart_stage_1_lost` was not added: for the FC it is the same series
+as `tx_off_and_on_stage_1` (press 1, a gap, channel 7 high again), and the
+test's check of the series cannot see a lost latch in it, because its press
+already gives the rise.
 
 **The mission when the FC goes to LAND under it.** From the mission code
 (`mission.py`, contract section 4): in a flying state the mission sees a
@@ -1693,7 +1843,9 @@ stand-in on SERIAL1 as system 1, and the radio on SITL's own RC input port
 So a SITL test that has the companion-loss lines must not play the radio
 with `RC_CHANNELS_OVERRIDE`. From system 255 the FC ignores it. From
 system 1 the FC takes it for the companion: the failsafe can then not
-start. SITL's RC input port (UDP 5501 + 10 times the instance number, 16
+start. Since B-D14 the baseline has `RC_OPTIONS` 8738, and the FC uses no
+override from any system; an override from system 1 still holds the
+failsafe off. SITL's RC input port (UDP 5501 + 10 times the instance number, 16
 values of 2 bytes) is a receiver input and has neither problem.
 
 One closed-loop harness flight with the three lines (S1, probe seed
@@ -1715,8 +1867,8 @@ the transmitter and the FC together, are in `v2/deploy/radio/README.md`
 section 8 (B-D13). The steps below are the FC's pass lines.
 
 1. Read the lines back: `RC5_OPTION` 165, `RC7_OPTION` 18, `DISARM_DELAY`
-   10, `FS_OPTIONS` 24, `PILOT_THR_BHV` 0, `RC_OPTIONS` 8736,
-   `FENCE_OPTIONS` 0. Then look at each `RCn_OPTION` from 1 to 16: each is
+   10, `FS_OPTIONS` 24, `PILOT_THR_BHV` 0, `RC_OPTIONS` 8738,
+   `FENCE_OPTIONS` 0, `FLTMODE_GCSBLOCK` 16. Then look at each `RCn_OPTION` from 1 to 16: each is
    0 but channel 5 (165) and channel 7 (18). The lint sees only the lines
    of the file, so an old option on channels 1 to 4 or 9 to 16 of a used FC
    shows only here.
@@ -1785,6 +1937,10 @@ section 8 (B-D13). The steps below are the FC's pass lines.
     high (it takes channel 5 as its own "armed" state). Record anything
     that changes the link. Contract finding B-F77 lists what the ExpressLRS
     documents say about it.
+19. With a GPS position and the mode switch at ALT_HOLD, select GUIDED in
+    Mission Planner. The FC must refuse with `Mode change to Guided failed:
+    GCS entry disabled (FLTMODE_GCSBLOCK)` (B-D15). Then the mode switch to
+    GUIDED: the FC must show GUIDED. RTL from Mission Planner must pass.
 
 SITL cannot show these, so the bench is the first evidence: the real
 channel values of the transmitter, the time from the button and the switch
@@ -1846,17 +2002,18 @@ must hold channel 7 high until the vehicle is on the ground.
    The transmitter side has its own list: `v2/deploy/radio/README.md`,
    section 11 ("radio README" below). Its points 1 to 4 are the controls,
    the press timing, the EdgeTX version and the ExpressLRS settings.
-2. **`RC_OPTIONS` bit 1 ("Ignore MAVLink Overrides").** Without it, both
-   stages can be blocked from the Cubie's side: an `RC_CHANNELS_OVERRIDE`
-   from system 1 holds channel 7 low and channel 5 high against the radio
-   (row 29, SITL). No code of ours sends an override ([F7]), so it needs a
-   software fault that does. B-D12 says that no single failure of the
-   Cubie's software may stop a stage. With the bit set (`RC_OPTIONS` 8738)
-   both stages acted against the override (SITL, 2 runs). The line is not
-   in the baseline: it was an open question before B-D12 (B-F59), and it is
-   his to decide. Recommendation: set it. Lint rule R23 holds `RC_OPTIONS`
-   at 8736 exactly (B-F86). With his yes, the line in the file and the
-   value in the rule change to 8738 in one commit.
+2. **`RC_OPTIONS` bit 1 ("Ignore MAVLink Overrides").** Closed by decision
+   B-D14 (Samuel, 2026-11-29): the baseline holds 8738, and lint rule R23
+   holds 8738 exactly. Without the bit, an `RC_CHANNELS_OVERRIDE` from
+   system 1 blocked both stages (row 29). With it, both stages acted while
+   overrides from system 1 and system 255 ran (row 29; contract B-F90). Cost
+   that he accepted: no stick or switch input through a ground station.
+   `RC_OVERRIDE_TIME` has no rule: with bit 1 the FC uses no override value,
+   whatever the timeout (B-F90). What bit 1 does not close (4.7.0 source,
+   not run): an override from system 1 still counts as a sign of life for
+   the companion-loss failsafe (12.6), and it still counts as a new radio
+   frame, so a stream of overrides could hold off the radio failsafe of a
+   receiver that sends no frames (B-F90).
 3. **`FS_OPTIONS` bit 3.** It is in the baseline now (24). Without it a
    stage 1 landing became RTL when the Cubie stopped, when the radio link
    was lost and when the low-battery failsafe started (rows 11, 13, 14).
@@ -1868,20 +2025,26 @@ must hold channel 7 high until the vehicle is on the ground.
    that lands far from home in a link loss stays there. The EKF failsafe
    and the fence do not use this bit. Recommendation: keep 24.
 4. **Stage 1 does not hold itself.** A channel 7 that goes low, the mode
-   switch, a MAVLink mode command and the fence each end the landing (rows
-   17, 20 to 28), and no FC parameter can make LAND stay. What can be done:
-   - The transmitter holds channel 7 high (B-D13). Its open gap is a
-     restart less than 5 s after press 1 (row 23, B-F81; radio README,
-     section 11, point 6).
+   switch, a MAVLink mode command (to RTL or a mode other than GUIDED since
+   B-D15) and the fence each end the landing (rows 17, 20 to 28), and no FC
+   parameter can make LAND stay. What can be done:
+   - The transmitter holds channel 7 high (B-D13). Its gap was a restart
+     less than 5 s after press 1 (B-F81). Closed for a restart with the arm
+     switch high by decision B-D16 (Samuel, 2026-11-29): the transmitter
+     comes back in stage 1, and in SITL the landing continued through the
+     gap and LAND held after it (rows 23 and 76; contract B-F97). Its cost:
+     each restart in flight is a landing (row 25).
    - The pilot does not move the mode switch in stage 1 (12.3; radio
      README, section 11, point 5).
-   - `FLTMODE_GCSBLOCK` keeps MAVLink from selecting GUIDED and the other
-     modes, but not RTL or LAND (row 28). The mission selects GUIDED only
-     through the pilot's switch, and it needs RTL and LAND over MAVLink
-     ([M10]). So the line costs the mission nothing, and a faulty Cubie
-     could then change a landing only into RTL. Not in the baseline.
-     Recommendation: set it for GUIDED at least, after a look at what a
-     ground station must still be able to select.
+   - `FLTMODE_GCSBLOCK`: closed for GUIDED by decision B-D15 (Samuel,
+     2026-11-29). The baseline holds 16, and lint rule R26 holds it. A
+     GUIDED command over MAVLink is refused from both IDs, also in a
+     landing, and the mode switch still selects GUIDED (row 27; contract
+     B-F91). Still open: a MAVLink command to RTL or to one of 13 other
+     modes still ends a landing (rows 27 and 28). The other bits of the
+     parameter can block the 13 modes, but not RTL or LAND. The mission
+     needs none of the 13 over MAVLink. A ground station would lose them.
+     Contract B-F91 has the list; only GUIDED is decided.
    - A LAND slot on the mode channel (`FLTMODE5` 9, 1621 to 1749 us) that
      the transmitter selects together with channel 7. In SITL the FC then
      stayed in LAND when channel 7 alone went low, and there was no race
@@ -1901,17 +2064,25 @@ must hold channel 7 high until the vehicle is on the ground.
      slot is not built, and the choice of B-D13 does not change.
 5. **After a stage 1 that did not hold, the button cannot ask again.** With
    the one-button logic the next held press after a real release is stage 2
-   while the transmitter still holds stage 1. The FC needs channel 7 low for 0.2 s and then high
+   while the transmitter still holds stage 1. After a transmitter restart
+   the button starts again: the first press is the tap and never stage 2
+   (B-D16, B-F93). The FC needs channel 7 low for 0.2 s and then high
    to take a second LAND. A low pulse of 0.3 s did that in SITL, and in a
    landing that still ran it cost 0.1 s in GUIDED and no height (2 runs
-   each). So a short press in stage 1 could mean "land again". The pilot's
-   way out today is the mode switch (12.3). This is a point for B-D13
-   (radio README, section 11, point 7). As built, a short press in stage 1
-   does nothing.
+   each). So a short press in stage 1 could mean "land again". Decision
+   B-D17 (Samuel, 2026-11-29) defers "land again" from the button: the
+   rules stay simple and the same everywhere. The pilot's way out stays the
+   mode switch (12.3). As built, a short press in stage 1 does nothing.
 6. **A transmitter that comes on with the arm switch high arms the
-   vehicle** on the ground in ALT_HOLD (row 43). The FC has no parameter
-   against it: for option 165 it skips only the first read after its own
-   start. The transmitter's switch warning is the protection (B-D13). The
+   vehicle** on the ground in ALT_HOLD (row 43). Since B-D16 the transmitter
+   also sends channel 7 high in that frame. The FC still arms (`Arming
+   motors`), takes LAND in the same heartbeat, and disarms 2.0 s after the
+   arm. The motor outputs stayed at the stop value: LAND disarms a landed
+   vehicle at the end of the 2 s arming delay, before the idle (SITL, 2
+   runs; source). So the propellers did not turn, but the FC armed, and
+   that rests on the timing of the arming delay and the land detector. The
+   FC has no parameter against it: for option 165 it skips only the first
+   read after its own start. The transmitter's switch warning is the protection (B-D13). The
    pilot can skip that warning with a key, and EdgeTX shows no warning
    after a watchdog restart (radio README, sections 3.5 and 9.2). B-D13
    rejected "channel 5 low at power-on", because a restart in flight would
@@ -1939,10 +2110,16 @@ must hold channel 7 high until the vehicle is on the ground.
     again, but a stop of 1 s cost 21 m in SITL, and a stop of 0.3 s cost
     7 m. The search altitude is 10 m.
 14. **A lost stage 2 latch can start the motors of a vehicle that fell**
-    (rows 64 to 66, B-F84). For 5 s after a motor stop the FC is armed, and
-    a channel 5 that comes back high starts the motors, also as the first
-    frame after a radio failsafe. The FC is then in RTL from the failsafe,
-    so it tries to fly. After the 5 s the FC is disarmed and nothing
+    (rows 64 to 66 and 71 to 75, B-F84, B-F97). For 5 s after a motor stop
+    the FC is armed, and a channel 5 that comes back high starts the
+    motors, also as the first frame after a radio failsafe. Before B-D16
+    the FC was then in RTL from the failsafe, so it tried to fly (row 64).
+    Since B-D16 the Pocket brings channel 7 back high too, and the FC stays
+    in LAND: the vehicle did not fly, but on the ground its motors ran for
+    3.0 to 3.9 s, up to 1522 us, before LAND disarmed (row 72). With the
+    link back in the fall they started, did not stop the fall, and ran 4.1 s
+    (row 74). With the link back 4 s after the stop the FC disarmed at the
+    return (row 73). After the 5 s the FC is disarmed and nothing
     starts. The 5 s are half of `DISARM_DELAY`: the same time that lets the
     pilot take back a stop by mistake (12.3). With the Pocket this needs a
     stage 2 from the button, a transmitter restart that loses the latch
@@ -1952,4 +2129,8 @@ must hold channel 7 high until the vehicle is on the ground.
     transmitter that saves the stage 2 latch at once; or the rule "after
     stage 2 from the button, also set the arm switch to disarmed", which
     makes channel 5 low on the switch itself. The rule costs nothing and is
-    the recommendation; it belongs in the pilot's procedure of B-D13.
+    the recommendation. It is in the rule table of decision B-D17 now (12.3:
+    "Stage 2 from the button: also set the arm switch to disarmed"), and in
+    SITL it kept the motors stopped (row 75). It is a rule for the pilot,
+    so the case stays open until the bench shows the restart time of a real
+    transmitter.

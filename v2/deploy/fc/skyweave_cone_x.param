@@ -31,9 +31,12 @@ SERIAL7_PROTOCOL,23
 SERIAL7_OPTIONS,0
 
 # --- 3. Radio: ExpressLRS (CRSF), channels and switches ---
-# RC_PROTOCOLS 512 = CRSF only. RC_OPTIONS 8736 = bits 5, 9 and 13.
+# RC_PROTOCOLS 512 = CRSF only. RC_OPTIONS 8738 = bits 1, 5, 9 and 13.
+# Bit 1 (contract B-D14): the FC ignores RC_CHANNELS_OVERRIDE and
+# MANUAL_CONTROL. The radio is the only stick and switch input, so a
+# Cubie fault cannot hold a stop channel against the radio.
 RC_PROTOCOLS,512
-RC_OPTIONS,8736
+RC_OPTIONS,8738
 RSSI_TYPE,3
 RCMAP_ROLL,1
 RCMAP_PITCH,2
@@ -48,6 +51,10 @@ FLTMODE3,2
 FLTMODE4,4
 FLTMODE5,6
 FLTMODE6,6
+# FLTMODE_GCSBLOCK 16 = bit 4 (contract B-D15): a MAVLink mode command
+# cannot select GUIDED, from any system ID. The mode switch still can.
+# RTL and LAND are not in this mask, so MAVLink can still select them.
+FLTMODE_GCSBLOCK,16
 # The emergency stop has two stages (contract B-D12).
 # Channel 7 = stage 1: LAND mode. High makes the vehicle land where it is,
 # from any mode. Back to low gives the mode of the mode switch again.

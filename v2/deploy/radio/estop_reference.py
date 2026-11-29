@@ -27,6 +27,21 @@ for ``stage_2_hold_s``, and that hold must end when stage 1 is older than
 ``stage_2_lockout_s``. A break restarts the hold time. It does not make a new press. A
 hold that reaches its time uses the press up, whatever it gave.
 
+A start with the arm switch high (decision B-D16). At the transmitter's start the model
+has not seen the arm switch low. While that holds and the arm switch is high, channel 7 is
+high and the stage 1 latch is set on the next tick. The first frame of such a start has
+channel 7 high. A start with the arm switch low sees it low in the first step, so the
+rule never acts on it. Once the arm switch was low, the rule cannot act again until the
+next start. It sets stage 1 only. Channel 5 still follows the arm switch.
+
+After a start the button starts again (B-D17, B-F93). The first press after a start never
+gives stage 2, whatever stage 1 came from: the B-D16 rule, the card, or that press. Press
+2 needs a release that follows a press made since the start, and the lockout counts from
+the latest of three moments: the stage 1 latch, the first press since the start, and the
+end of ``start_settle_s`` after the start. The settle time exists because the Pocket's
+0.1 s tick can run in each 10 ms cycle for a moment after a start (B-F95): no timer of
+press 2 counts before it ends.
+
 The model has no random input and reads no clock. Its output depends only on the
 contract file and on the sequence list below.
 
@@ -81,6 +96,8 @@ class Timing:
     reset_throttle_below_us: int
     latch_save_delay_ms: int
     button_stuck_warn_ms: int
+    stage_1_at_start_with_arm_high: bool
+    start_settle_ms: int
 
     @classmethod
     def from_contract(cls, contract: dict[str, Any]) -> Timing:
@@ -96,10 +113,15 @@ class Timing:
             reset_throttle_below_us=int(s["reset_throttle_below_us"]),
             latch_save_delay_ms=_ms(s["latch_save_delay_s"]),
             button_stuck_warn_ms=_ms(s["button_stuck_warn_s"]),
+            stage_1_at_start_with_arm_high=bool(s["stage_1_at_start_with_arm_high"]),
+            start_settle_ms=_ms(s["start_settle_s"]),
         )
         if timing.tick_ms % timing.step_ms:
             raise ValueError("tick_s must be a whole number of steps")
-        for name in ("press_pulse_ms", "lockout_ms", "hold_ms", "release_ms", "reset_hold_ms"):
+        for name in (
+            "press_pulse_ms", "lockout_ms", "hold_ms", "release_ms", "reset_hold_ms",
+            "start_settle_ms",
+        ):
             if getattr(timing, name) % timing.tick_ms:
                 raise ValueError(f"{name} must be a whole number of ticks")
         if timing.release_ms < timing.tick_ms:
@@ -182,13 +204,17 @@ class _Latch:
 
 class StopLogic:
     """The stop logic of one powered transmitter. ``saved`` is what its storage held when
-    it got power: (stage 1, stage 2)."""
+    it got power: (stage 1, stage 2). ``arm_seen_low`` is False at a start of the
+    transmitter. True means that the logic began before this moment, after a normal start:
+    it has seen the arm switch low (B-D16), its settle time is over, and no press was made
+    since that start (a flight that began in the normal way)."""
 
     def __init__(
         self,
         timing: Timing,
         values_us: dict[str, int],
         saved: tuple[bool, bool] = (False, False),
+        arm_seen_low: bool = False,
     ) -> None:
         self.timing = timing
         self._us = {k: int(values_us[k]) for k in MODE_POSITIONS}
@@ -212,6 +238,16 @@ class StopLogic:
         self._new_press = False  # a real release came in stage 1, and no hold has used it
         self._held = False  # the button has been down for the hold time, at the last step
         self._hold_reached = False  # from the step the hold time is reached to the next tick
+        # B-D16: the arm switch was low at some step since the start. With the rule off in
+        # the contract the model acts as if it had always seen the switch low.
+        self._arm_seen_low = arm_seen_low or not timing.stage_1_at_start_with_arm_high
+        # After a start the button starts again (B-F93): a press since the start, and the
+        # settle time over, before a release or the lockout can count for press 2. Both
+        # are read one step late, as the Pocket's L3 and L13 read L20 (a higher number).
+        self._pressed = False
+        self._settled = arm_seen_low
+        self._settle = _OnDelay(timing.start_settle_ms // ticks)
+        self._ready_prev = False
 
     @property
     def stage_1(self) -> bool:
@@ -234,10 +270,15 @@ class StopLogic:
         elif not c.button and self._pulse_left == 0:
             self._pulse_armed = True
         press = self._pulse_left > 0
-        window_open = self._window.read(self.stage_1)
+        # B-D16: from the start until the arm switch is low for the first time.
+        if not c.arm_high:
+            self._arm_seen_low = True
+        start_high = c.arm_high and not self._arm_seen_low
+        window_open = self._window.read(self._ready_prev)
         # Press 2: a new press, held, with the window open. Every step with the button up
-        # restarts the hold time. Only a real release makes a new press.
-        if self._release.read(self.stage_1 and not c.button):
+        # restarts the hold time. Only a real release makes a new press, and only after a
+        # press since the start.
+        if self._release.read(self._ready_prev and not c.button):
             self._new_press = True
         if not self.stage_1:
             self._new_press = False
@@ -256,12 +297,22 @@ class StopLogic:
         frame = Frame(
             ch5=self._us["high"] if c.arm_high and not self.stage_2 else self._us["low"],
             ch6=self._us[c.mode],
-            ch7=self._us["high"] if c.button or press or self.stage_1 else self._us["low"],
+            ch7=(
+                self._us["high"]
+                if c.button or press or start_high or self.stage_1
+                else self._us["low"]
+            ),
             stage_1=self.stage_1,
             stage_2=self.stage_2,
             announce="motor_off" if self.stage_2 else ("landing" if self.stage_1 else ""),
             button_stuck=stuck,
         )
+        # What the next step reads for press 2 (the Pocket's L18, L19 and L20).
+        self._pressed = self._pressed or c.button
+        if not self._settled:
+            self._settled = self._settle.read(True)
+        self._ready_prev = self.stage_1 and self._pressed and self._settled
+
         # The save delay runs from the first frame that shows a latch change, and each
         # change starts it again (EdgeTX marks the model in the pass that shows it).
         if (self.stage_1, self.stage_2) != self._shown:
@@ -271,12 +322,14 @@ class StopLogic:
         # 3. The tick: the latches and the timers. A hold that reached its time is used
         #    up here, and the press with it, whether it gave stage 2 or not.
         if self._t_ms % t.tick_ms == 0:
-            self._stage_1.tick(press, reset)
+            self._stage_1.tick(press or start_high, reset)
             self._stage_2.tick(press_2, reset)
             if self._hold_reached:
                 self._hold_reached = False
                 self._new_press = False
-            for timer in (self._window, self._reset, self._stuck, self._hold, self._release):
+            for timer in (
+                self._window, self._reset, self._stuck, self._hold, self._release, self._settle
+            ):
                 timer.tick()
             if self._pulse_left:
                 self._pulse_left -= 1
@@ -316,6 +369,9 @@ class Sequence:
     events: tuple[Event, ...]
     start: Controls = field(default_factory=Controls)
     saved: tuple[bool, bool] = (False, False)
+    arm_seen_low: bool = True
+    """False: t = 0 is a start of the transmitter. True: the series begins in a flight
+    or on the ground after a normal start, with the arm switch low before t = 0 (B-D16)."""
 
 
 FLY = Controls(arm_high=True, mode="centre", throttle_us=1500)
@@ -368,31 +424,58 @@ SEQUENCES: tuple[Sequence, ...] = (
     Sequence("ground_button_test", "On the ground with the arm switch low: a press latches "
              "stage 1, and it clears by itself after the reset time.", 14000,
              _press(2000, 200), GROUND),
-    Sequence("power_on_arm_low", "Normal power-on: idle, channel 5 low.", 4000, (), GROUND),
+    Sequence("power_on_arm_low", "Normal power-on: idle, channel 5 low.", 4000, (), GROUND,
+             arm_seen_low=False),
     Sequence("power_on_arm_high", "Power-on with the arm switch high: channel 5 is high from "
-             "the first frame. The transmitter cannot know that it is not in flight.", 4000,
-             (), replace(GROUND, arm_high=True)),
+             "the first frame. The transmitter cannot know that it is not in flight. By B-D16 "
+             "it comes up in stage 1: channel 7 is high from the first frame too.", 4000,
+             (), replace(GROUND, arm_high=True), arm_seen_low=False),
     Sequence("power_on_button_stuck", "Power-on with the button down: stage 1 at once, no "
              "reset and no stage 2 while it stays down.", 12000, (),
-             replace(GROUND, button=True)),
+             replace(GROUND, button=True), arm_seen_low=False),
     Sequence("power_on_latches_saved", "Power-on with both latches on the card: channel 7 "
              "high and channel 5 low until the reset time has passed.", 12000,
-             ((1000, {"arm_high": True}), (2000, {"arm_high": False})), GROUND, (True, True)),
-    Sequence("tx_restart_idle", "The transmitter restarts in a flight with no stop: it comes "
-             "back idle with channel 5 high.", 12000,
+             ((1000, {"arm_high": True}), (2000, {"arm_high": False})), GROUND, (True, True),
+             arm_seen_low=False),
+    Sequence("power_on_arm_high_then_reset", "Power-on with the arm switch high: stage 1 by "
+             "B-D16. Then the arm switch goes low with the throttle low: the reset clears "
+             "stage 1 after the reset time. The arm switch high again gives channel 5 high and "
+             "no new stage 1.", 16000,
+             ((2000, {"arm_high": False}), (12000, {"arm_high": True})),
+             replace(GROUND, arm_high=True), arm_seen_low=False),
+    Sequence("tx_restart_idle", "The transmitter restarts in a flight with no stop. By B-D16 it "
+             "comes back in stage 1: channel 7 high and channel 5 high.", 12000,
              ((3000, {"power": "lost"}), (7000, {"power": "on"})), FLY),
     Sequence("tx_restart_stage_1_kept", "The transmitter restarts 8 s after press 1: the latch "
              "was saved, and channel 7 is high again when it comes back.", 20000,
              (*_press(2000, 200), (10000, {"power": "lost"}), (14000, {"power": "on"})), FLY),
     Sequence("tx_restart_stage_1_lost", "The transmitter restarts 2 s after press 1: the latch "
-             "was not saved yet. Channel 7 comes back LOW. A new press gives stage 1 again, "
-             "not stage 2.", 20000,
+             "was not saved yet. By B-D16 it comes back in stage 1, because the arm switch is "
+             "high: channel 7 is high in the first frame. The press 4 s after the restart is "
+             "held for 1 s. It is the first press after the start, so it gives no stage 2: "
+             "channel 5 stays high.", 20000,
              (*_press(2000, 200), (4000, {"power": "lost"}), (8000, {"power": "on"}),
               *_press(12000, 1000)), FLY),
     Sequence("tx_restart_stage_2_kept", "The transmitter restarts 8 s after stage 2: channel 5 "
              "is low again when it comes back.", 24000,
              (*_press(2000, 200), *_press(6000, 1000), (15000, {"power": "lost"}),
               (19000, {"power": "on"})), FLY),
+    Sequence("tx_restart_stage_2_lost", "Both stages from the button, then the transmitter "
+             "restarts 1.4 s after stage 2: neither latch was saved. The arm switch stays high. "
+             "By B-D16 it comes back in stage 1: channel 7 high, and channel 5 high again "
+             "(B-F84).", 16000,
+             (*_press(2000, 200), *_press(6000, 1000), (8000, {"power": "lost"}),
+              (12000, {"power": "on"})), FLY),
+    Sequence("tx_restart_stage_2_lost_arm_low", "As above, but the pilot sets the arm switch "
+             "to disarmed after the siren, as the pilot's rule says. The transmitter comes back "
+             "with channel 5 low and channel 7 low: a start with the arm switch low is not "
+             "stage 1.", 16000,
+             (*_press(2000, 200), *_press(6000, 1000), (7000, {"arm_high": False}),
+              (8000, {"power": "lost"}), (12000, {"power": "on"})), FLY),
+    Sequence("tx_watchdog_restart_stage_1", "A fast restart 1 s after press 1, as after a "
+             "watchdog reset: no frames for 0.3 s (a guess). The latch was not saved. By B-D16 "
+             "channel 7 is high again in the first frame back.", 8000,
+             (*_press(2000, 200), (3000, {"power": "lost"}), (3300, {"power": "on"})), FLY),
     Sequence("tx_off_and_on_stage_1", "The pilot switches the transmitter off 1 s after press "
              "1 and on again: a normal switch-off saves the latch.", 14000,
              (*_press(2000, 200), (3200, {"power": "off"}), (8000, {"power": "on"})), FLY),
@@ -411,7 +494,9 @@ def trace(seq: Sequence, contract: dict[str, Any]) -> list[tuple[int, Controls, 
         if t_ms % timing.step_ms or not 0 <= t_ms < seq.end_ms:
             raise ValueError(f"{seq.name}: event time {t_ms} ms")
     controls = seq.start
-    logic: StopLogic | None = StopLogic(timing, contract["values_us"], seq.saved)
+    logic: StopLogic | None = StopLogic(
+        timing, contract["values_us"], seq.saved, arm_seen_low=seq.arm_seen_low
+    )
     saved = seq.saved
     out: list[tuple[int, Controls, Frame | None]] = []
     todo = list(events)
@@ -465,6 +550,7 @@ def build_fixture(contract_file: Path = CONTRACT_FILE) -> dict[str, Any]:
                     "throttle_us": seq.start.throttle_us,
                     "saved_stage_1": seq.saved[0],
                     "saved_stage_2": seq.saved[1],
+                    "arm_seen_low": seq.arm_seen_low,
                 },
                 "events": [[t, change] for t, change in sorted(seq.events, key=lambda e: e[0])],
                 "series": run(seq, contract),
