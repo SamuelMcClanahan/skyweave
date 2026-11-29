@@ -121,10 +121,9 @@ first.
 | Nothing from `_local/` enters the repo | E1 brief section 7; E2 brief section 0 |
 | The detection line (D8, C-004) stays parked | `CLAUDE.md` |
 
-`_local/` is excluded from git on the cloud machine in `.git/info/exclude`,
-not in `.gitignore`. On Samuel's checkout, check it:
-`git check-ignore -v _local/x`. If it prints nothing, add `_local/` to his
-`.git/info/exclude`. A change to `.gitignore` is a repository change.
+`.gitignore` excludes `_local/`. Check it on Samuel's checkout before the
+first record: `git check-ignore -v _local/x` must print the `.gitignore`
+line.
 
 ## 5. The order of the session
 
