@@ -322,7 +322,7 @@ logicalSw:
     lsState: 0
   2:
     func: FUNC_AND
-    def: "L2,NONE"
+    def: "L20,NONE"
     delay: 20
     duration: 0
     andsw: NONE
@@ -402,7 +402,7 @@ logicalSw:
     lsState: 0
   12:
     func: FUNC_AND
-    def: "!SE2,L2"
+    def: "!SE2,L20"
     delay: 4
     duration: 0
     andsw: NONE
@@ -438,6 +438,30 @@ logicalSw:
     delay: 0
     duration: 0
     andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  17:
+    func: FUNC_OR
+    def: "SE2,L18"
+    delay: 0
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  18:
+    func: FUNC_OR
+    def: "SD0,!SD0"
+    delay: 30
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  19:
+    func: FUNC_AND
+    def: "L2,L18"
+    delay: 0
+    duration: 0
+    andsw: L19
     lsPersist: 0
     lsState: 0
 customFn:

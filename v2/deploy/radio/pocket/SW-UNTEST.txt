@@ -1,6 +1,8 @@
 IN FLIGHT: press RTN
 and move NO switch.
  = LAND
+SE starts again:
+ tap, then hold
 -- on the ground: --
 MODEL NOT TESTED
 BENCH: PROPS OFF

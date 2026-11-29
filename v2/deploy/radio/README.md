@@ -91,6 +91,12 @@ Rules for any transmitter:
    `stop_logic.stage_1_at_start_with_arm_high`). The rule acts from the start
    until the arm switch is low for the first time. It never sets stage 2. A
    start with the arm switch low is not changed by it.
+9. **After a start the button starts again** (B-F93). The first press after
+   a start never gives stage 2, whatever stage 1 came from: the start, the
+   card, or that press. Press 2 needs a release after a press made since
+   the start. The lockout counts from the latest of the stage 1 latch, the
+   first press since the start, and the end of `start_settle_s`. A saved
+   stage 2 latch and the arm switch path are as before.
 
 Times (all Provisional; `stop_logic` in the contract file):
 
@@ -105,6 +111,7 @@ Times (all Provisional; `stop_logic` in the contract file):
 | `reset_hold_s` | 6.0 s | Arm switch low, throttle low and button up, for this long, clears the latches |
 | `latch_save_delay_s` | 5.0 s | A latch that is older than this survives a restart of the transmitter |
 | `button_stuck_warn_s` | 5.0 s | The transmitter warns when the button is down this long |
+| `start_settle_s` | 3.0 s | No timer of press 2 counts before this time after a start. It covers the fast ticks of the Pocket after a start (B-F95): it must be 2.9 s or more |
 
 ## 3. The press logic as a state machine
 
@@ -125,7 +132,8 @@ announcement.
 | IDLE | The button goes down (a press of 0.02 s or more) | STAGE 1 |
 | IDLE | Power-on with the button down | STAGE 1 |
 | IDLE | A start with the arm switch high (B-D16) | STAGE 1 |
-| STAGE 1 | A new press (the button was up for 0.3 s before it) that is down for 0.5 s with no break, and reaches the 0.5 s when stage 1 is 2.0 s old or older | STAGE 2 |
+| STAGE 1 | A new press (the button was up for 0.3 s before it, after a press made since the start) that is down for 0.5 s with no break, and reaches the 0.5 s when the lockout is over (2.0 s after the latest of the latch, the first press since the start and the settle time) | STAGE 2 |
+| STAGE 1 after a start | The first press since the start, of any length, also with contact breaks shorter than 0.3 s | STAGE 1 |
 | STAGE 1 | Any press that reaches 0.5 s inside the 2.0 s, or is shorter than 0.5 s | STAGE 1 |
 | STAGE 1 | The first press stays down, for any time, also with contact breaks shorter than 0.3 s | STAGE 1 |
 | STAGE 1 | Taps with releases shorter than 0.3 s, however many and however long | STAGE 1 |
@@ -199,6 +207,17 @@ So the pilot rule is load-bearing: **press 1 is a tap; let go.**
 
 A contact break inside a valid press 2 does not lose the press. The 0.5 s
 start again at the end of the break, and stage 2 comes that much later.
+
+**After a start the button starts again** (contract finding B-F93). A start
+is a power-on, a restart, a model load or "Reset flight". Stage 1 can be
+latched at a start, by B-D16 or from the card, with no press made. Then the
+first press after the start is still press 1: it gives no stage 2, for any
+time, also with contact breaks. A release of 0.3 s after it makes a new
+press, and the lockout counts from that first press. The pilot's words:
+after a restart, the button starts again: tap = land, then let go, press
+and hold = motor stop. One more time counts after a start: no timer of
+press 2 counts before `start_settle_s` (3.0 s) after the start. It covers
+the fast ticks of the Pocket at a start (section 3.5.1, B-F95).
 
 **The tick decides inside two bands of 0.1 s.** The radio counts both times
 on its 0.1 s tick, and a press is not in step with the tick.
@@ -430,7 +449,7 @@ last screen is left.
 | Power-on with the arm switch low | Idle | The same | The same | `power_on_arm_low` |
 | The start-up screens | Throttle warning, switch warning, checklist | The same screens. In flight: move no switch and press RTN on each. The arm switch stays high, so stage 1 comes. SD up to satisfy the warning is a motor stop, and the rule then does not act | | |
 | The reset after such a start | | The normal reset: arm switch low, throttle low, button up, 6 s. The arm switch high after that latches nothing until the next start | Channel 7 low at the reset: the FC goes to the mode of the mode switch | `power_on_arm_high_then_reset` |
-| A restart by the watchdog | Idle, or the latches from the card | The same as a power-on: stage 1 with the arm switch high, if EdgeTX reads the model from the card at that start (not settled, section 9.2). EdgeTX skips the screens and sends at once. It writes nothing to the card after such a restart, so this latch is not saved | As the first two rows | `tx_watchdog_restart_stage_1` (a gap of 0.3 s, a guess) |
+| A restart by the watchdog | Idle, or the latches from the card | The same as a power-on: stage 1 with the arm switch high. EdgeTX reads the model from the card at that start too (section 9.2). It skips the screens and sends at once. It writes nothing to the card after such a restart, so this latch is not saved | As the first two rows | `tx_watchdog_restart_stage_1` (a gap of 0.3 s, a guess) |
 
 What it does not do:
 
@@ -439,28 +458,29 @@ What it does not do:
 - A start with the arm switch low never latches stage 1 by this rule. A
   fast test holds it for an arm switch that goes high 10 ms after the start.
 
-What it changes for the button. Stage 1 from a start is stage 1. Its rules
-are the rules of section 6: a tap gives nothing more, and a release and
-then a hold give stage 2, with the hold ending 2.0 s or more after the
-latch (reference model). Before B-D16 a restart after a lost latch came
-back idle, and the same hold gave stage 1 only. So after a restart in
-flight the button is one hold from stage 2, with no press made (contract
-finding B-F93). The series `tx_restart_stage_1_lost` shows it: its press
-4 s after the restart is held for 1 s, and channel 5 goes low. The pilot
-rules of section 6 for stage 1 hold here too.
+What it changes for the button. Nothing for stage 2: after a start the
+button starts again (section 3.3). The first press after the restart is
+press 1, so a hold right after a restart gives no stage 2, as before
+B-D16. The series `tx_restart_stage_1_lost` shows it: its press 4 s after
+the restart is held for 1 s, and channel 5 stays high. A first version of
+B-D16 on this branch made that hold a press 2. It was changed before the
+merge (contract finding B-F93).
 
 One more limit, from the EdgeTX source (contract finding B-F95, not
 checked on a radio). At a start the 0.1 s tick of the logical switches can
-run once in each 10 ms cycle, for up to about 0.27 s. The first mixer cycle adds
-the 10 ms clock since boot, cut to 8 bits, to the tick counter
-(`mixer.cpp`, `doMixerPeriodicUpdates`: `lastTMR` starts at 0). So each
-delay and duration can be up to about 2.4 s shorter at a start. For B-D16 this
-means: the 2.0 s window of stage 2 can open about 0.2 s after the start. In
-the emulation a hold that began 0.3 s after a start with the arm switch
-high gave stage 2 0.91 to 1.0 s after the start, in about half of the boot
-times; the reference model gives none before 2.1 s. The reset at power-on
-can come after 3.7 s instead of 6.0 s, on the ground. This holds for every
-start, not only for B-D16. It is logged, not built around.
+run once in each 10 ms cycle: at most 28 ticks come in the first 0.28 s.
+The first mixer cycle adds the 10 ms clock since boot, cut to 8 bits, to
+the tick counter (`mixer.cpp`, `doMixerPeriodicUpdates`: `lastTMR` starts
+at 0). So each delay and duration can be up to about 2.4 s shorter at a
+start. For press 2 this is closed by the settle time: no timer of press 2
+counts before L19, a delay of 30 ticks, and its 30th tick always comes
+after the fast ticks. In the emulation, over all 256 boot values, stage 2
+from the button came no sooner than 2.56 s after a start, and no sooner
+than 2.0 s after the first press since the start. The reference model,
+which has no fast ticks, gives no stage 2 sooner than 5.01 s after a start
+(3.0 s settle time and 2.0 s lockout). The reset at power-on can still
+come after 3.7 s instead of 6.0 s, on the ground. That holds for every
+start and is logged, not built around.
 
 ### 3.6 Options not chosen for the "latch lost" case
 
@@ -681,8 +701,9 @@ EdgeTX facts that the design uses (source: EdgeTX 2.12.5, `switches.cpp`,
   switches, starts after the start-up screens (`edgeTxInit`, `menusTask`).
 - At a start the first mixer cycle adds the 10 ms clock since boot, cut to 8
   bits, to the counter of the 0.1 s tick. The tick then runs in each 10 ms
-  cycle until the counter is below 10: up to about 27 ticks in 0.27 s
-  (`mixer.cpp`, `doMixerPeriodicUpdates`; B-F95). In 1 boot of 256 the
+  cycle until the counter is below 10: at most 28 ticks in the first
+  0.28 s, and the 29th at 0.36 s (`mixer.cpp`, `doMixerPeriodicUpdates`;
+  B-F95). In 1 boot of 256 the
   first cycle has no 10 ms step: it works out no logical switch, and its
   frame has every logical switch false.
 
@@ -693,7 +714,7 @@ switch low). `!` means "not". Times are in tenths of a second.
 | --- | --- | --- | --- | --- | --- |
 | L1 | Press | AND | `SE2,NONE` | duration 3 | One pulse of 0.2 to 0.3 s for each press, however short or long the press is |
 | L2 | Stage 1 | Sticky | `L17,L5` | persist | Set by a press, or by a start with the arm switch high (L17). Cleared by the reset |
-| L3 | Window | AND | `L2,NONE` | delay 20 | Stage 1 has been latched for 2.0 s |
+| L3 | Window | AND | `L20,NONE` | delay 20 | L20 has been true for 2.0 s: the lockout, from the latest of the latch, the first press since the start and the settle time |
 | L4 | Press 2 | AND | `L12,L14` | AND switch L3, duration 1 | The hold pulse of a new press, with the window open. The duration keeps it true up to the next tick, where L6 reads it |
 | L5 | Reset | AND | `SD0,!SE2` | AND switch L7, delay 60 | Arm switch low and button up and throttle low, for 6.0 s |
 | L6 | Stage 2 | Sticky | `L4,L5` | persist | Set by press 2. Cleared by the reset |
@@ -703,11 +724,14 @@ switch low). `!` means "not". Times are in tenths of a second.
 | L10 | Idle | AND | `!L2,!L6` | None | No latch: for the "tada" tone |
 | L11 | Keep | AND | `L2,!L12` | None | Stage 1 is latched and there was no hold pulse in the pass before. While it is false, L14 is false |
 | L12 | Hold | AND | `SE2,NONE` | delay 6, duration 1 | The button has been down with no break for 0.5 to 0.6 s: one pulse of 0.1 s. A press that stays down gives one pulse |
-| L13 | Release | AND | `!SE2,L2` | delay 4 | Stage 1 is latched and the button has been up with no break for 0.3 to 0.4 s |
+| L13 | Release | AND | `!SE2,L20` | delay 4 | L20 is true and the button has been up with no break for 0.3 to 0.4 s |
 | L14 | New press | OR | `L13,L14` | AND switch L11 | Set by L13. It then holds itself through its own state, until L11 goes false: a hold pulse, or the end of stage 1 |
 | L15 | Arm low seen | OR | `SD0,L15` | None | The arm switch was low since the start. Set by SD0, then it holds itself. Only a start clears it (B-D16) |
 | L16 | Start high | AND | `!SD0,!L15` | None | The arm switch is high and was not low since the start (B-D16) |
 | L17 | Set 1 | OR | `L1,L16` | None | What sets stage 1: the press pulse, or a start with the arm switch high |
+| L18 | Pressed | OR | `SE2,L18` | None | The button was down since the start. It holds itself. Only a start clears it (B-F93) |
+| L19 | Settled | OR | `SD0,!SD0` | delay 30 | Always true, 3.0 s after the start. Its 30th tick always comes after the fast ticks of a start (B-F95) |
+| L20 | Ready | AND | `L2,L18` | AND switch L19 | Stage 1, a press since the start, and the settle time over. Only L3 and L13 read it |
 
 `NONE` as the second input of an AND counts as true.
 
@@ -736,6 +760,18 @@ L15 and L16 does not matter: in the emulation the file with the two
 numbers exchanged gave the same results in 300 of 300 runs. L15, L16 and
 L17 are plain switches, so they do not mark the model for saving (B-F89).
 Only L2 does, when it latches.
+
+How the button starts again after a start (B-F93). L3 and L13 read L20
+in place of L2. At a start L18 and L19 are false. So with stage 1 latched
+at the start, by B-D16 or from the card, L20 stays false until the first
+press. That press sets L18, and its hold pulse finds no new press (L14):
+it is used up. The release after it counts only from then on, and the
+lockout counts from the latest of the latch, the first press and L19. L19
+is a delay of 30 ticks: at most 28 ticks come fast after a start, so the
+release and the lockout always count at the normal rate. In a flight that
+began in the normal way, L18 is set by press 1 itself, so press 2 works as
+before. L3 and L13 read L20 one pass late (L20 has the higher number). The
+model does the same. That one pass changed no value of the named series.
 
 L14 is a plain switch and not a sticky switch, for two reasons. A sticky
 switch reads its inputs only on the tick. And each change of a sticky
@@ -826,7 +862,9 @@ Checked, by `test_f_radio_estop.py` (fast tier):
   channels 5 and 7, the times against the contract, the switches of press
   2 and their order. The switches of B-D16: what each one reads, and that
   only L17 and the `Start` line of channel 7 read them (no path to stage 2
-  or to channel 5).
+  or to channel 5). The switches of the restart of the button (L18 to L20):
+  what each one reads, that only L3 and L13 read L20, and that the settle
+  delay is the contract's time and 29 ticks or more.
 - In each logical switch and each special function `func` is written
   before `def`. The EdgeTX reader parses `def` with the function it has
   read so far (`r_logicSw`, `r_customFn`).
@@ -888,7 +926,7 @@ test fails when a document no longer holds a rule's words.
 | Stage 1 | Let go, then press and hold the stop button, 2 s or more after the tap | Stage 2: the motors stop |
 | Any stage | Arm switch to disarmed | The motors stop at once |
 | Stage 2 from the button | Also set the arm switch to disarmed | The motors stay stopped after a transmitter restart |
-| Transmitter restart in flight | Move no switch. Press RTN on each screen | Stage 1: the vehicle lands (B-D16) |
+| Transmitter restart in flight | Move no switch. Press RTN on each screen. The button starts again: tap = land, then let go, press and hold = motor stop | Stage 1: the vehicle lands (B-D16). The first press never stops the motors |
 | On the ground, after a stop | Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more | The stop is cleared (the reset) |
 
 "Land again" from the button is not a rule. Decision B-D17 defers it
@@ -922,8 +960,8 @@ These notes say why, and what the pilot sees. They add no rule.
   switches where the warning asks: SD up is a motor stop when the link
   returns (B-F59). Leave the throttle stick where it is. When the link is
   back the voice says "landing": the vehicle lands, also when no stop was
-  active before (B-D16, section 3.5.1). The vehicle is then in stage 1, so
-  the stage 1 rules hold: a hold of the button is stage 2.
+  active before (B-D16, section 3.5.1). The button starts again: the first
+  press is the tap, also when it is held (section 3.3).
 - **The reset.** The mode switch comes first. With the mode switch still at
   centre the reset puts the FC back in GUIDED (FC README, section 12.3).
   After the "tada" tone, wait 5 s more and touch no trim and no button: the
@@ -1021,7 +1059,11 @@ receiver with power.
 | A41 | B-D16, the reset. Radio off. SD down, throttle low. Switch on, skip the switch warning, RTN on the checklist ("landing" plays). SD up. Wait for the "tada" tone. SD down. Wait 10 s | "Tada" 6 s after SD up (5.5 to 6.5 s by a stopwatch). CH7 goes to -100 at the tone and stays -100 with SD down. No "landing" after the tone |
 | A42 | B-D16, a short arm switch move. Start as in A29 ("landing" plays). Throttle at centre. SD up for 1 s, then down | CH7 stays +100 the whole time. CH5 is -100 while SD is up, +100 after. "Landing" goes on each 10 s |
 | A43 | B-D16, the button after such a start. Start as in A29. Wait 5 s. Tap SE. Wait 3 s. Let go for 1 s, then press and hold SE | The tap gives no siren and CH5 stays +100. The hold gives the siren and CH5 -100 after 0.5 to 0.8 s |
-| A44 | B-D16 and B-F95, the time after the start. Start as in A29, and press and hold SE as soon as the main view shows. Keep it down for 3 s. Do it 10 times, with a reset and a radio off and on between | Record for each: the time from the main view to the siren, or no siren. The reference model gives no siren for a press that starts in the first 1 s. Our reading of EdgeTX says a siren can come about 1 s after the start (section 3.5.1). Tell the owner the result |
+| A44 | B-F93 and B-F95, a hold right after a start. Start as in A29, and press and hold SE as soon as the main view shows. Keep it down for 5 s. Do it 10 times, with a reset and a radio off and on between | No siren in any try. CH5 stays +100. CH7 stays +100 and "landing" plays. (The first press after a start is the tap) |
+| A45 | B-F93, a saved stage 1. Tap SE, wait 10 s (the latch is saved). Radio off and on, RTN on each screen. Press and hold SE for 5 s at once | No siren. CH5 stays +100. Then let go for 1 s and press and hold: the siren comes 0.5 to 0.8 s later, and not sooner than 2 s after the first press. Record the time from the start to the siren (the model: 5 s or more; B-F95) |
+| A46 | B-F93, hammering after a start. Start as in A29. Hammer SE as fast as you can for 6 s from the main view on, then keep the last press down for 3 s | No siren. CH5 stays +100 |
+| A47 | B-F93, the lockout after a start. Start as in A29. Wait 5 s. Tap SE. Let go for 0.5 s and press and hold for 3 s | No siren: the hold reached its 0.5 s inside 2 s of the tap. Then let go for 1 s and hold again: the siren comes |
+| A48 | B-F93, the shortest path. Start as in A29. Tap SE as soon as the main view shows. Then, again and again: let go for 1 s, press and hold for 1 s, until the siren. Do it 10 times, with a radio off and on between | Record the time from the main view to the siren with a stopwatch. Expected: about 5 to 6 s (the model: 5.0 s or more; our reading of EdgeTX: never sooner than 2.5 s after the start). Tell the owner if one is shorter than 2.5 s |
 
 ### Part B: the transmitter with the FC (propellers off, no motor power)
 
@@ -1046,6 +1088,7 @@ receiver with power.
 | B17 | The restart time (B-F84). FC armed in ALT_HOLD, no motor power. SD down, throttle at centre. Take a battery cell out of the transmitter, put it back at once and start the radio. Press RTN on each screen as fast as you can. 5 times | Record for each: the time from the moment the cell is out to `Radio Failsafe Cleared`, and the time from the power button to it. If each time is above 5 s, a lost stage 2 latch cannot start the motors after a power loss (section 3.5). If one is 5 s or less: tell the owner |
 | B18 | Stage 2 from the button, with the FC armed (no motor power). At the siren take a battery cell out of the transmitter, put it back and start the radio, RTN on each screen. Do not move SD | Record: channel 5 after the return (expected 2000 us: the latch was not saved), channel 7 (expected 2000 us: B-D16), the FC's mode, the time from the motor stop message to the return, and whether the FC is armed then. Then do it again with SD up right after the siren: channel 5 and channel 7 must read 1000 us after the return |
 | B19 | B-D16, a restart in normal flight. FC armed in ALT_HOLD (no motor power), no stage set, SD down, throttle at centre. Take a battery cell out of the transmitter for 5 s, start it again, RTN on each screen, move no switch | `Radio Failsafe Cleared`. Channel 7 reads 2000 us and the FC shows LAND within 1 s of it. Channel 5 reads 2000 us. "Landing" plays on the radio |
+| B20 | B-F93 with the FC. As B19, then press and hold SE as soon as RTN left the last screen, for 5 s | Channel 5 reads 2000 us the whole time. The FC stays in LAND and does not stop the motors |
 
 ### Part C: with motor power, propellers off (only if the owner chooses to)
 
@@ -1100,8 +1143,9 @@ confirmed from a document or a source file.
 | The checklist screen shows 7 lines of 21 columns | `gui/common/stdlcd/lcd_common.h` (`LCD_COLS`, `NUM_BODY_LINES`) |
 | After a restart by the watchdog ("emergency mode") the radio skips the splash and the checks and sends at once | `edgetx.cpp`, `hal/abnormal_reboot.h` |
 | A start sets every logical switch to false. Only sticky switches with "persist" get their saved state back. A plain switch that reads its own state holds itself from then on, until the next start (B-D16) | `edgetx.cpp` (`flightReset`), `switches.cpp` (`logicalSwitchesReset`, `logicalSwitchesInit`, `getSwitch`) |
-| The mixer, and so the first pass of the logical switches, starts after the throttle warning, the switch warning and the checklist. On a radio with no backup RAM (the Pocket) `edgeTxInit` calls `storageReadAll` also at a watchdog restart, but it skips `sdInit` then. Whether the card is read at that start was not settled | `tasks.cpp` (`menusTask`: `edgeTxInit`, then `mixerTaskInit`), `edgetx.cpp` (`edgeTxInit`: `checkAll`, then `pulsesStart`; `storageReadAll`), `pulses/pulses.cpp` (`pulsesStart`) |
-| At a start the 0.1 s tick can run in each 10 ms cycle for up to about 0.27 s: the first cycle adds the 10 ms clock since boot, cut to 8 bits, to the tick counter. In 1 boot of 256 that value is 0, and the first cycle works out no logical switch (B-F95) | `mixer.cpp` (`doMixerPeriodicUpdates`: static `lastTMR` 0, `uint8_t tick10ms`, `s_cnt_100ms`; `evalFlightModeMixes`: `if (tick10ms)`), `edgetx_types.h` (`tmr10ms_t` is `uint32_t`) |
+| The mixer, and so the first pass of the logical switches, starts after the throttle warning, the switch warning and the checklist | `tasks.cpp` (`menusTask`: `edgeTxInit`, then `mixerTaskInit`), `edgetx.cpp` (`edgeTxInit`: `checkAll`, then `pulsesStart`), `pulses/pulses.cpp` (`pulsesStart`) |
+| At a watchdog restart the Pocket reads the model from the card, as at a normal start. It has no backup RAM (STM32F407xE, so no `RTC_BACKUP_RAM`). `edgeTxInit` then calls `storageReadRadioSettings`, which mounts the card (`sdInit`), and `storageReadAll`, which calls `loadModel` and so `postModelLoad`. Only the second `sdInit`, the logs and the checks are skipped. If the card cannot be read, the radio has no model logic at all; that case was not read further | `edgetx.cpp` (`edgeTxInit`), `storage/sdcard_yaml.cpp` (`storageReadRadioSettings`), `storage/sdcard_common.cpp` (`storageReadAll`, `loadModel`), `targets/taranis/CMakeLists.txt` |
+| At a start the 0.1 s tick can run in each 10 ms cycle: at most 28 ticks in the first 0.28 s. The first cycle adds the 10 ms clock since boot, cut to 8 bits, to the tick counter. In 1 boot of 256 that value is 0, and the first cycle works out no logical switch (B-F95) | `mixer.cpp` (`doMixerPeriodicUpdates`: static `lastTMR` 0, `uint8_t tick10ms`, `s_cnt_100ms`; `evalFlightModeMixes`: `if (tick10ms)`), `edgetx_types.h` (`tmr10ms_t` is `uint32_t`) |
 | A momentary switch cannot be in the switch warning | `myeeprom.h` (`SWITCH_WARNING_ALLOWED`) |
 | The checklist is `MODELS/<model name>.txt`. With "interactive", lines that begin with `=` are boxes | EdgeTX manual, "Model Setup"; `gui/common/stdlcd/view_text.cpp` |
 | Special function repeat: one time, one time but not at start, or each N seconds | EdgeTX manual, "Special Functions"; `yaml_datastructs_funcs.cpp` |
@@ -1306,9 +1350,10 @@ names the other.
    here).
 6. **A restart with the arm switch high.** Decided for now (B-D16): it
    comes back in stage 1 (section 3.5.1). The bench decides if it stays
-   (steps A39 to A44, B19). Open: what the FC does with the new series
-   (`power_on_arm_high` may still arm the FC on the ground, row 43), and
-   whether a hold after such a start should be stage 2 (B-F93).
+   (steps A39 to A48, B19, B20). After a start the button starts again: a
+   hold right after a restart gives no stage 2 (B-F93). Open: what the FC
+   does with the new series (`power_on_arm_high` may still arm the FC on
+   the ground, row 43).
 7. **A second stage 1 from the button ("land again").** Deferred by B-D17:
    not built (the main session's reading of Samuel's answer). The FC side
    raised it (FC README, section 12.9, point 5). After a landing that did
@@ -1343,7 +1388,7 @@ The check of the Pocket file against the reference model is not one of
 these commands. It ran by hand on 2026-11-29, with scratch scripts that are
 not in the repo, in an emulation of the EdgeTX logical switch code (section
 5.6 says what that check cannot show). The counts below are for the file
-with B-D16 (30 named series). The counts of the run before B-D16 are in
+with B-D16 and the restart of the button (30 named series, L1 to L20). The counts of the run before B-D16 are in
 contract finding B-F89.
 
 | Check | Runs | Result |
@@ -1353,8 +1398,10 @@ contract finding B-F89.
 | The 30 named series, each start with a burst of fast ticks (62 boot times) or with no first pass (1 boot time; B-F95) | 1890 | The same values in 1880, with times within 0.1 s. The 10 others are the boot with no first pass: the first frame of a start has channel 7 low for 10 ms |
 | Random series, the radio's tick in step with the model: the button alone; with the arm switch and the throttle; also with power losses and switch-offs | 12 000 | 9 differences, all of one known kind: a power-on on the ground with saved latches and the arm switch low, where the reset comes 0.1 s later on the radio (section 5.2) and a press falls in that 0.1 s. The same 5 come for one seed with the files of `main`, so they are not from B-D16 |
 | Random series, a random tick phase at each start, the model at the same phase | 12 000 | No difference. 24 resets come 0.1 s later in the emulation |
-| Random series, a random boot time at each start (a burst of fast ticks), values only | 12 000 | The values differ in 855 (7 %). This is the burst of B-F95: the timers run fast after a start. The differences were not sorted further |
-| Hand mutations of the B-D16 switches, the named series over the 10 phases | 7 x 300 | As built, L15 and L16 exchanged, and `SD2` in place of `!SD0`: no difference. Stage 1 set by L1 only: 60. No `Start` line: 60. L15 that does not hold itself: 250. L16 without L15: 250 |
+| Random series, a random boot time at each start (a burst of fast ticks), values only | 12 000 | The values differ in 758 (6 %). This is the burst of B-F95: the timers run fast after a start. The differences were not sorted further |
+| One press, or hammering, right after each of four kinds of start, over all 256 boot values | 17 408 | No stage 2 (the model: none in 68) |
+| The shortest start to stage 2 from the button, over all 256 boot values (section 3.5.1) | 12 x 256 | 2.56 s after the start, and 2.0 s or more after the first press. The model: 5.01 s |
+| Hand mutations of the B-D16 switches and of L18 to L20, the named series and 24 restart cases over the 10 phases | 13 x 540 | As built, L15 and L16 exchanged, and `SD2` in place of `!SD0`: no difference. Each other one differed: stage 1 set by L1 only 129; no `Start` line 139; L15 that does not hold itself 250; L16 without L15 250; the window from L2 30; the release from L2 30; L20 without L18 60; L20 without the settle switch 30; a settle delay of 20 ticks 30; L18 that does not hold itself 130 |
 
 A random series has 1 to 14 events. Presses last 10 ms to 3 s, and the
 times between events are 10 ms to 7 s, with many values near the 0.3 s,
@@ -1364,7 +1411,7 @@ The arm switch can move while the radio is off. Two seeds (20261129 and 7),
 2000 series each for each row and kind. "No difference" means: the same
 values of channel 5, channel 7 and the two latches, in the same order, each
 change at the same 10 ms step, but for a reset that may come 0.1 s later
-(section 5.2). 7944 of the 12 000 series of the matched row reach stage 2,
-and 2754 have a start with the arm switch high. The 39 cases of section
+(section 5.2). 7144 of the 12 000 series of the matched row reach stage 2,
+and 2753 have a start with the arm switch high. The 39 cases of section
 3.3 were not run again: each starts in flight after a normal start, where
 the rule of B-D16 does not act.

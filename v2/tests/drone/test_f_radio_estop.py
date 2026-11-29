@@ -652,13 +652,12 @@ def test_bd13_saved_latches_come_back_at_power_on() -> None:
 def test_bd13_restart_keeps_a_latch_that_was_saved(
     lost_after_ms: int, kept: bool, arm_high_at_restart: bool
 ) -> None:
-    """B-D13, B-D16: a transmitter that restarts later than ``latch_save_delay_s`` after
-    press 1 comes back with the latch from the card: channel 7 high. One that restarts
-    sooner has no latch on the card. With the arm switch low at the restart it comes back
-    with channel 7 LOW, and a new press is press 1 again: it lands, and it does not stop
-    the motors. With the arm switch high (a flight) B-D16 latches stage 1 at the start:
-    channel 7 is high again, and the press is a press 2 (before B-D16: channel 7 low, and
-    press 1 again)."""
+    """B-D13, B-D16, B-F93: a transmitter that restarts later than ``latch_save_delay_s``
+    after press 1 comes back with the latch from the card: channel 7 high. One that
+    restarts sooner has no latch on the card. With the arm switch low at the restart it
+    comes back with channel 7 LOW. With the arm switch high (a flight) B-D16 latches stage
+    1 at the start: channel 7 is high again. In each case the press after the restart is
+    the first press since the start: it lands, and it does not stop the motors."""
     t_lost = 2000 + lost_after_ms
     events = (
         *_press(2000, 200),
@@ -673,8 +672,7 @@ def test_bd13_restart_keeps_a_latch_that_was_saved(
     assert back.stage_1 is kept  # the card, before the first tick after the start
     assert back.ch7 == (HIGH if kept or arm_high_at_restart else LOW)
     end = _frame_at(trace, t_lost + 12000)
-    assert end.stage_1
-    assert end.stage_2 is (kept or arm_high_at_restart)
+    assert end.stage_1 and not end.stage_2
 
 
 @pytest.mark.parametrize(
@@ -738,7 +736,7 @@ def _back(seq_name: str) -> tuple[Any, Any, int]:
     [
         # (name, (ch5, ch7) in the first frame of the last start, (stage 1, stage 2) at the end)
         ("tx_restart_idle", (HIGH, HIGH), (True, False)),  # normal flight: now a landing
-        ("tx_restart_stage_1_lost", (HIGH, HIGH), (True, True)),  # the case it is for
+        ("tx_restart_stage_1_lost", (HIGH, HIGH), (True, False)),  # the case it is for
         ("tx_watchdog_restart_stage_1", (HIGH, HIGH), (True, False)),
         ("tx_restart_stage_1_kept", (HIGH, HIGH), (True, False)),  # as before B-D16
         ("tx_off_and_on_stage_1", (HIGH, HIGH), (True, False)),  # as before B-D16
@@ -756,9 +754,9 @@ def test_bd16_what_a_start_sends_in_each_case(
     """B-D16, B-F84: the cases of the radio README section 3.5, on the named series. A
     start with the arm switch high sends channel 7 high from its first frame and latches
     stage 1. Channel 5 follows the arm switch and the stage 2 latch, as before. A start
-    with the arm switch low is as before. Stage 2 at the end of
-    ``tx_restart_stage_1_lost`` is its press 4 s after the restart, held for 1 s: after a
-    start in stage 1 that hold is a press 2."""
+    with the arm switch low is as before. The press of ``tx_restart_stage_1_lost`` 4 s
+    after the restart is held for 1 s: it is the first press since the start, so it gives
+    no stage 2 (B-F93)."""
     back, last, t_start = _back(name)
     assert (back.ch5, back.ch7) == first
     assert (last.stage_1, last.stage_2) == end
@@ -859,19 +857,99 @@ def test_bd16_the_contract_line_is_load_bearing() -> None:
     assert _frame_at(_trace((), 3000, high, power_on=True), 3000).stage_1
 
 
-def test_bd16_after_a_start_in_stage_1_the_stage_1_rules_hold() -> None:
-    """B-D16, B-D17: stage 1 from a start is stage 1. A tap gives nothing more. The button
-    gives stage 2 as in any stage 1: let go, then press and hold, with the hold ending 2.0 s
-    or more after the latch. Before B-D16 a start after a lost latch was idle, and the same
-    hold gave stage 1 only (finding B-F93)."""
-    high = replace(FLY, arm_high=True)
-    tap = _trace(_press(3000, 100), 9000, high, power_on=True)
-    assert _frame_at(tap, 9000).stage_1 and all(not f.stage_2 for _, _, f in tap)
-    early = _trace(_press(LOCKOUT_MS - HOLD_MS - 300, 3000), 9000, high, power_on=True)
-    assert all(not f.stage_2 for _, _, f in early)
-    hold = _trace(_press(3000, 1000), 9000, high, power_on=True)
-    low = _first(hold, lambda f: f.ch5 == LOW)
-    assert low is not None and HOLD_MS <= low - 3000 <= STAGE_2_MAX_MS
+SETTLE_MS = round(STOP["start_settle_s"] * 1000)
+HIGH_START = replace(FLY, arm_high=True)
+STARTS = {
+    # (controls at the start, saved latches): each kind of start
+    "arm_high": (HIGH_START, (False, False)),  # B-D16 latches stage 1
+    "saved_stage_1": (HIGH_START, (True, False)),  # stage 1 from the card
+    "saved_stage_1_arm_low": (GROUND, (True, False)),
+    "arm_low": (GROUND, (False, False)),  # no stage 1: the press is press 1
+}
+
+
+@pytest.mark.parametrize("kind", list(STARTS))
+@pytest.mark.parametrize("t_press", [0, TICK_MS, 500, 3500], ids=lambda t: f"at_{t}")
+def test_bf93_the_first_press_after_a_start_never_gives_stage_2(kind: str, t_press: int) -> None:
+    """B-F93, B-D17: after a start the button starts again. The first press after a start,
+    held for 4 s, also with a contact break shorter than the release time, gives no stage
+    2, at every phase of the tick, after each kind of start: with the arm switch high
+    (B-D16), with a saved stage 1 latch, and with the arm switch low. Stage 1 is latched at
+    the end (from the start, the card, or that press)."""
+    start, saved = STARTS[kind]
+    for phase_ms in PHASES_MS:
+        t0 = t_press + phase_ms
+        for events in (_press(t0, 4000), _squeeze(t0, 4000, 1500, RELEASE_MS - 10)):
+            trace = _trace(tuple(events), t0 + 4500, start, saved, power_on=True)
+            assert all(not f.stage_2 for _, _, f in trace), (kind, phase_ms)
+            assert _frame_at(trace, t0 + 4500).stage_1, (kind, phase_ms)
+
+
+@pytest.mark.parametrize("kind", list(STARTS))
+def test_bf93_no_fall_from_hammering_right_after_a_start(kind: str) -> None:
+    """B-F93, B-F87: the pilot hammers the button from the moment of a start for 6 s, with
+    releases shorter than the release time, and then holds the last tap for 2 s. That is
+    one press: no stage 2, at every phase of the tick, after each kind of start."""
+    start, saved = STARTS[kind]
+    for down_ms, up_ms in ((90, 20), (150, 50), (300, 90)):
+        for phase_ms in PHASES_MS:
+            events = _taps(phase_ms, down_ms, up_ms, phase_ms + 6000)
+            events[-1] = (events[-1][0] + 2000, {"button": False})
+            trace = _trace(tuple(events), 9000, start, saved, power_on=True)
+            assert all(not f.stage_2 for _, _, f in trace), (kind, down_ms, up_ms, phase_ms)
+
+
+@pytest.mark.parametrize("kind", ["arm_high", "saved_stage_1", "saved_stage_1_arm_low"])
+def test_bf93_a_tap_a_release_and_a_hold_after_a_start_give_stage_2(kind: str) -> None:
+    """B-F93, B-D17: after a start in stage 1 the button works as in any stage 1 once a
+    first press was made: a tap, a real release, then a hold gives stage 2, at every phase
+    of the tick. It comes no sooner than the lockout after the latest of the tap and the
+    settle time, and the hold time after the start of the hold."""
+    start, saved = STARTS[kind]
+    for t_tap in (500, SETTLE_MS + 500):
+        for phase_ms in PHASES_MS:
+            t1 = t_tap + phase_ms
+            t2 = max(t1, SETTLE_MS) + LOCKOUT_MS
+            events = (*_press(t1, 100), *_press(t2, 1000))
+            trace = _trace(events, t2 + 2000, start, saved, power_on=True)
+            latched = _first(trace, lambda f: f.stage_2)
+            assert latched is not None, (kind, t_tap, phase_ms)
+            assert latched - max(t1, SETTLE_MS) >= LOCKOUT_MS, (kind, t_tap, phase_ms)
+            assert HOLD_MS <= latched - t2 <= STAGE_2_MAX_MS, (kind, t_tap, phase_ms)
+
+
+LOCKOUT_EDGES = [(LOCKOUT_MS - HOLD_MS - 300, False), (LOCKOUT_MS - HOLD_MS + 300, True)]
+
+
+@pytest.mark.parametrize(("after_ms", "stage_2"), LOCKOUT_EDGES)
+def test_bf93_the_lockout_after_a_start_counts_from_the_first_press(
+    after_ms: int, stage_2: bool
+) -> None:
+    """B-F93: after a start with the arm switch high, the lockout counts from the first
+    press, not from the stage 1 latch. A tap 1 s after the settle time, then a hold whose
+    hold time ends 0.3 s before the lockout after the tap gives nothing; one that ends 0.3 s
+    after it gives stage 2, at every phase of the tick."""
+    for phase_ms in PHASES_MS:
+        t1 = SETTLE_MS + 1000 + phase_ms
+        events = (*_press(t1, 100), *_press(t1 + after_ms, 3000))
+        trace = _trace(events, t1 + 6000, HIGH_START, power_on=True)
+        assert _frame_at(trace, t1 + 6000).stage_2 is stage_2, phase_ms
+
+
+@pytest.mark.parametrize(("after_ms", "stage_2"), LOCKOUT_EDGES)
+def test_bf95_the_settle_time_is_load_bearing(after_ms: int, stage_2: bool) -> None:
+    """B-F95, B-F93: a tap right after a start, then a hold whose hold time ends 0.3 s
+    before the lockout after the settle time gives nothing; 0.3 s after it, stage 2. So no
+    timer of press 2 counts before ``start_settle_s``. The model refuses a settle time that
+    is not a whole number of ticks."""
+    for phase_ms in PHASES_MS:
+        events = (*_press(100 + phase_ms, 100), *_press(SETTLE_MS + after_ms + phase_ms, 3000))
+        trace = _trace(events, SETTLE_MS + 6000, HIGH_START, power_on=True)
+        assert _frame_at(trace, SETTLE_MS + 6000).stage_2 is stage_2, phase_ms
+    contract = copy.deepcopy(CONTRACT)
+    contract["stop_logic"]["start_settle_s"] = 2.95
+    with pytest.raises(ValueError):
+        ref.Timing.from_contract(contract)
 
 
 def test_bd13_fixture_is_what_the_model_writes() -> None:
@@ -1083,7 +1161,7 @@ def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
         assert switch["lsPersist"] == 1 and switch["lsState"] == 0
         assert {k: switch[k] for k in plain} == plain  # a gate or a time would unlatch it
     assert (_ls("press")["func"], _ls("press")["def"]) == ("FUNC_AND", f"{button},NONE")
-    assert _ls("stage_2_window")["def"] == f"{LS['stage_1']},NONE"
+    assert _ls("stage_2_window")["def"] == f"{LS['press_2_ready']},NONE"
     # Press 2 (B-F87). No Edge switch: its hold count goes on over a release that falls
     # between two ticks. Each of the switches below is worked out every 10 ms.
     assert all(switch["func"] != "FUNC_EDGE" for switch in MODEL["logicalSw"].values())
@@ -1098,7 +1176,7 @@ def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
     assert (hold["func"], hold["def"], hold["andsw"]) == ("FUNC_AND", f"{button},NONE", "NONE")
     assert (release["func"], release["def"], release["andsw"]) == (
         "FUNC_AND",
-        f"!{button},{LS['stage_1']}",
+        f"!{button},{LS['press_2_ready']}",
         "NONE",
     )
     # The new press holds itself through its own state, and its AND switch ends it.
@@ -1150,6 +1228,35 @@ def test_bd16_pocket_start_with_the_arm_switch_high_is_wired_as_the_design_says(
     assert _readers(LS["start_arm_high"]) == {LS["stage_1_set"], "mix:Start"}
     assert _readers(LS["stage_1_set"]) == {LS["stage_1"]}
     assert [m["destCh"] + 1 for m in MODEL["mixData"] if m["name"] == "Start"] == [7]
+
+
+def test_bf93_pocket_the_button_starts_again_after_a_start() -> None:
+    """B-F93, B-F95: the window and the release of press 2 read one switch, "ready": stage
+    1 AND "pressed since the start", with the settle switch as its AND switch. "Pressed
+    since the start" is an OR of the button and itself, and only a start clears it. The
+    settle switch is always true after its delay, and its delay is the contract's settle
+    time. That delay must be 29 ticks or more: at most 28 ticks of the 0.1 s tick come in
+    the first 0.28 s after a start (B-F95, ``mixer.cpp``), so the 29th and every later
+    one comes at the normal rate. The three are plain switches, and nothing else reads
+    them: no new path to channel 5."""
+    button = _switch("stop_button", CONTROLS["stop_button"]["pressed"])
+    arm_low = _switch("arm_switch", CONTROLS["arm_switch"]["low"])
+    pressed, settled, ready = (_ls(n) for n in ("pressed_since_start", "start_settled",
+                                                 "press_2_ready"))
+    assert (pressed["func"], pressed["def"]) == ("FUNC_OR", f"{button},{LS['pressed_since_start']}")
+    assert (settled["func"], settled["def"]) == ("FUNC_OR", f"{arm_low},!{arm_low}")
+    assert (ready["func"], ready["def"], ready["andsw"]) == (
+        "FUNC_AND", f"{LS['stage_1']},{LS['pressed_since_start']}", LS["start_settled"]
+    )
+    assert settled["delay"] == round(STOP["start_settle_s"] * 10) >= 29
+    for switch in (pressed, settled, ready):
+        assert switch["lsPersist"] == 0 and switch["duration"] == 0
+    assert (pressed["delay"], pressed["andsw"], settled["andsw"], ready["delay"]) == (
+        0, "NONE", "NONE", 0
+    )
+    assert _readers(LS["pressed_since_start"]) == {LS["pressed_since_start"], LS["press_2_ready"]}
+    assert _readers(LS["start_settled"]) == {LS["press_2_ready"]}
+    assert _readers(LS["press_2_ready"]) == {LS["stage_2_window"], LS["release"]}
 
 
 def test_bd13_pocket_times_are_the_contract_times() -> None:
@@ -1305,7 +1412,7 @@ def test_bd17_the_pilot_rules_are_the_same_words_everywhere() -> None:
     text = " ".join(f"{r['do']} {r['result']}".lower() for r in rules)
     for words in ("tap", "press and hold", "2 s", "arm switch to disarmed", "at once",
                   "also set the arm switch to disarmed", "move no other switch", "reset",
-                  "b-d16"):
+                  "b-d16", "the button starts again", "the first press never stops the motors"):
         assert words in text, words
 
 

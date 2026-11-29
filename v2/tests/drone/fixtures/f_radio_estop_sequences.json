@@ -5,7 +5,7 @@
   "ch6_us",
   "ch7_us"
  ],
- "contract_sha256": "3483f674146e50cd916e188c26322920caac78ca435f476fe5c2a63c2d0648e7",
+ "contract_sha256": "1adaa1ea32de512dca742c861a15c6f6fa7aa4c07f2bb497db7bc80a9bf67bde",
  "null_means": "the transmitter sends nothing",
  "sequences": [
   {
@@ -1180,7 +1180,7 @@
     ]
    ],
    "name": "tx_restart_stage_1_lost",
-   "purpose": "The transmitter restarts 2 s after press 1: the latch was not saved yet. By B-D16 it comes back in stage 1, because the arm switch is high: channel 7 is high in the first frame. The press 4 s after the restart is held for 1 s. It is a press 2: channel 5 goes low.",
+   "purpose": "The transmitter restarts 2 s after press 1: the latch was not saved yet. By B-D16 it comes back in stage 1, because the arm switch is high: channel 7 is high in the first frame. The press 4 s after the restart is held for 1 s. It is the first press after the start, so it gives no stage 2: channel 5 stays high.",
    "series": [
     [
      0,
@@ -1203,12 +1203,6 @@
     [
      8000,
      2000,
-     1500,
-     2000
-    ],
-    [
-     12610,
-     1000,
      1500,
      2000
     ]

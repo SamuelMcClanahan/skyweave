@@ -1206,7 +1206,7 @@ The controls, as the FC sees them. The names of the Pocket's switches are in
 | Stage 1 | Let go, then press and hold the stop button, 2 s or more after the tap | Stage 2: the motors stop | 5 goes low and stays low |
 | Any stage | Arm switch to disarmed | The motors stop at once | 5 goes low |
 | Stage 2 from the button | Also set the arm switch to disarmed | The motors stay stopped after a transmitter restart | 5 stays low |
-| Transmitter restart in flight | Move no switch. Press RTN on each screen | Stage 1: the vehicle lands (B-D16) | 7 high in the first frame |
+| Transmitter restart in flight | Move no switch. Press RTN on each screen. The button starts again: tap = land, then let go, press and hold = motor stop | Stage 1: the vehicle lands (B-D16). The first press never stops the motors | 7 high in the first frame |
 | On the ground, after a stop | Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more | The stop is cleared (the reset) | 7 low, 5 follows the arm switch |
 | Normal flight | Mode switch | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) | 6 |
 

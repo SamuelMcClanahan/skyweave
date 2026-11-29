@@ -34,6 +34,14 @@ channel 7 high. A start with the arm switch low sees it low in the first step, s
 rule never acts on it. Once the arm switch was low, the rule cannot act again until the
 next start. It sets stage 1 only. Channel 5 still follows the arm switch.
 
+After a start the button starts again (B-D17, B-F93). The first press after a start never
+gives stage 2, whatever stage 1 came from: the B-D16 rule, the card, or that press. Press
+2 needs a release that follows a press made since the start, and the lockout counts from
+the latest of three moments: the stage 1 latch, the first press since the start, and the
+end of ``start_settle_s`` after the start. The settle time exists because the Pocket's
+0.1 s tick can run in each 10 ms cycle for a moment after a start (B-F95): no timer of
+press 2 counts before it ends.
+
 The model has no random input and reads no clock. Its output depends only on the
 contract file and on the sequence list below.
 
@@ -89,6 +97,7 @@ class Timing:
     latch_save_delay_ms: int
     button_stuck_warn_ms: int
     stage_1_at_start_with_arm_high: bool
+    start_settle_ms: int
 
     @classmethod
     def from_contract(cls, contract: dict[str, Any]) -> Timing:
@@ -105,10 +114,14 @@ class Timing:
             latch_save_delay_ms=_ms(s["latch_save_delay_s"]),
             button_stuck_warn_ms=_ms(s["button_stuck_warn_s"]),
             stage_1_at_start_with_arm_high=bool(s["stage_1_at_start_with_arm_high"]),
+            start_settle_ms=_ms(s["start_settle_s"]),
         )
         if timing.tick_ms % timing.step_ms:
             raise ValueError("tick_s must be a whole number of steps")
-        for name in ("press_pulse_ms", "lockout_ms", "hold_ms", "release_ms", "reset_hold_ms"):
+        for name in (
+            "press_pulse_ms", "lockout_ms", "hold_ms", "release_ms", "reset_hold_ms",
+            "start_settle_ms",
+        ):
             if getattr(timing, name) % timing.tick_ms:
                 raise ValueError(f"{name} must be a whole number of ticks")
         if timing.release_ms < timing.tick_ms:
@@ -192,8 +205,9 @@ class _Latch:
 class StopLogic:
     """The stop logic of one powered transmitter. ``saved`` is what its storage held when
     it got power: (stage 1, stage 2). ``arm_seen_low`` is False at a start of the
-    transmitter. True means that the logic began before this moment and has seen the arm
-    switch low since its start: a flight that began in the normal way (B-D16)."""
+    transmitter. True means that the logic began before this moment, after a normal start:
+    it has seen the arm switch low (B-D16), its settle time is over, and no press was made
+    since that start (a flight that began in the normal way)."""
 
     def __init__(
         self,
@@ -227,6 +241,13 @@ class StopLogic:
         # B-D16: the arm switch was low at some step since the start. With the rule off in
         # the contract the model acts as if it had always seen the switch low.
         self._arm_seen_low = arm_seen_low or not timing.stage_1_at_start_with_arm_high
+        # After a start the button starts again (B-F93): a press since the start, and the
+        # settle time over, before a release or the lockout can count for press 2. Both
+        # are read one step late, as the Pocket's L3 and L13 read L20 (a higher number).
+        self._pressed = False
+        self._settled = arm_seen_low
+        self._settle = _OnDelay(timing.start_settle_ms // ticks)
+        self._ready_prev = False
 
     @property
     def stage_1(self) -> bool:
@@ -253,10 +274,11 @@ class StopLogic:
         if not c.arm_high:
             self._arm_seen_low = True
         start_high = c.arm_high and not self._arm_seen_low
-        window_open = self._window.read(self.stage_1)
+        window_open = self._window.read(self._ready_prev)
         # Press 2: a new press, held, with the window open. Every step with the button up
-        # restarts the hold time. Only a real release makes a new press.
-        if self._release.read(self.stage_1 and not c.button):
+        # restarts the hold time. Only a real release makes a new press, and only after a
+        # press since the start.
+        if self._release.read(self._ready_prev and not c.button):
             self._new_press = True
         if not self.stage_1:
             self._new_press = False
@@ -285,6 +307,12 @@ class StopLogic:
             announce="motor_off" if self.stage_2 else ("landing" if self.stage_1 else ""),
             button_stuck=stuck,
         )
+        # What the next step reads for press 2 (the Pocket's L18, L19 and L20).
+        self._pressed = self._pressed or c.button
+        if not self._settled:
+            self._settled = self._settle.read(True)
+        self._ready_prev = self.stage_1 and self._pressed and self._settled
+
         # The save delay runs from the first frame that shows a latch change, and each
         # change starts it again (EdgeTX marks the model in the pass that shows it).
         if (self.stage_1, self.stage_2) != self._shown:
@@ -299,7 +327,9 @@ class StopLogic:
             if self._hold_reached:
                 self._hold_reached = False
                 self._new_press = False
-            for timer in (self._window, self._reset, self._stuck, self._hold, self._release):
+            for timer in (
+                self._window, self._reset, self._stuck, self._hold, self._release, self._settle
+            ):
                 timer.tick()
             if self._pulse_left:
                 self._pulse_left -= 1
@@ -422,7 +452,8 @@ SEQUENCES: tuple[Sequence, ...] = (
     Sequence("tx_restart_stage_1_lost", "The transmitter restarts 2 s after press 1: the latch "
              "was not saved yet. By B-D16 it comes back in stage 1, because the arm switch is "
              "high: channel 7 is high in the first frame. The press 4 s after the restart is "
-             "held for 1 s. It is a press 2: channel 5 goes low.", 20000,
+             "held for 1 s. It is the first press after the start, so it gives no stage 2: "
+             "channel 5 stays high.", 20000,
              (*_press(2000, 200), (4000, {"power": "lost"}), (8000, {"power": "on"}),
               *_press(12000, 1000)), FLY),
     Sequence("tx_restart_stage_2_kept", "The transmitter restarts 8 s after stage 2: channel 5 "

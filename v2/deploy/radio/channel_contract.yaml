@@ -80,6 +80,13 @@ stop_logic:
   # Channel 7 is high from the first frame. The rule acts only until the arm switch is
   # low for the first time after the start. It never sets stage 2.
   stage_1_at_start_with_arm_high: true
+  # After a start the button starts again (B-D17, B-F93): the first press after a start
+  # never gives stage 2. Press 2 needs a release after a press made since the start. The
+  # lockout counts from the latest of: the stage 1 latch, the first press since the start,
+  # and the end of start_settle_s. The settle time covers the fast ticks of the Pocket
+  # after a start (B-F95: at most 28 ticks come in the first 0.28 s); it must be 2.9 s
+  # (29 ticks) or more. A saved stage 2 latch and the arm switch path are as before.
+  start_settle_s: 3.0
 
 # The reset time must be above the time the FC needs to disarm after a motor
 # stop: half of DISARM_DELAY in the FC file (B-D10). Then no latch clears while
@@ -114,9 +121,9 @@ pilot_rules:
     result: The motors stay stopped after a transmitter restart
     checklist: ["MOTOR OFF by SE:", "then SD up too."]
   - stage: Transmitter restart in flight
-    do: Move no switch. Press RTN on each screen
-    result: "Stage 1: the vehicle lands (B-D16)"
-    checklist: ["IN FLIGHT: press RTN", "and move NO switch.", " = LAND"]
+    do: "Move no switch. Press RTN on each screen. The button starts again: tap = land, then let go, press and hold = motor stop"
+    result: "Stage 1: the vehicle lands (B-D16). The first press never stops the motors"
+    checklist: ["IN FLIGHT: press RTN", "and move NO switch.", " = LAND", "SE starts again:", " tap, then hold"]
   - stage: On the ground, after a stop
     do: Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more
     result: The stop is cleared (the reset)
