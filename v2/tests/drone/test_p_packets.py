@@ -92,6 +92,32 @@ FIXTURES: dict[str, tuple[P.PacketKind, P.Packet]] = {
             dlos_d=0.0,
         ),
     ),
+    # [P2] as the companion's tracker sends it since V-D9 (E2a-5): the
+    # track_los packet plus the additive width rate. w / dw = 2.5 s ([G2a]).
+    "track_dw": (
+        P.PacketKind.TRACK,
+        P.TrackPacket(
+            t_cap=123456,
+            track_id=1_000_001,
+            state=P.TrackState.CONFIRMED,
+            u=960.125,
+            v_px=599.75,
+            du=-12.5,
+            dv=3.0,
+            w=40.0,
+            h=38.5,
+            hits=6,
+            misses=0,
+            age_frames=9,
+            los_n=0.8,
+            los_e=0.0,
+            los_d=-0.6,
+            dlos_n=0.0,
+            dlos_e=0.25,
+            dlos_d=0.0,
+            dw=16.0,
+        ),
+    ),
     "mission_state": (
         P.PacketKind.MISSION_STATE,
         P.MissionStatePacket(
@@ -644,3 +670,37 @@ def test_p2_vd10_los_fields_are_additive_all_or_none() -> None:
     partial = P.TrackPacket(**{**FIXTURES["track_los"][1].__dict__, "dlos_d": None})
     with pytest.raises(ValueError):
         P.encode(partial)
+
+
+def test_p2c_vd9_dw_is_additive_and_stands_alone() -> None:
+    """[P2], [P2c], [C7], V-D9 (finding E2a5-F1): the width rate ``dw`` is one
+    additive field in wire v1. Both track goldens made before it still
+    decode, to packets with no ``dw``, and re-encode to the same bytes. The
+    new golden differs from ``track_los`` by exactly that field. ``dw`` has
+    no all-or-none rule: on the oldest golden it decodes without the ``los``
+    fields, and that packet encodes to the old bytes plus the field. Its
+    value may be negative (a shrinking box) or 0. A ``dw`` that is not a
+    finite JSON number rejects the packet."""
+    for name in ("track", "track_los"):
+        raw = (GOLDEN / f"{name}.json").read_bytes()
+        old = P.decode(P.PacketKind.TRACK, raw)
+        assert isinstance(old, P.TrackPacket) and old.dw is None
+        assert P.encode(old) == raw
+    new = _obj("track_dw")
+    assert set(new) - set(_obj("track_los")) == {"dw"}
+    assert {k: v for k, v in new.items() if k != "dw"} == _obj("track_los")
+    pkt = P.decode(P.PacketKind.TRACK, (GOLDEN / "track_dw.json").read_bytes())
+    assert isinstance(pkt, P.TrackPacket)
+    assert pkt.dw == 16.0 and pkt.los == (0.8, 0.0, -0.6)
+
+    for dw in (-7.5, 0, 16.0):
+        alone = _decode_obj(P.PacketKind.TRACK, {**_obj("track"), "dw": dw})
+        assert isinstance(alone, P.TrackPacket)
+        assert alone.dw == dw and type(alone.dw) is float and alone.los is None
+        assert json.loads(P.encode(alone)) == {**_obj("track"), "dw": float(dw)}
+    for bad in ("16", True, None, [16.0]):
+        with pytest.raises(P.PacketError):
+            _decode_obj(P.PacketKind.TRACK, {**_obj("track"), "dw": bad})
+    raw_nan = (GOLDEN / "track_dw.json").read_bytes().replace(b'"dw":16.0', b'"dw":NaN')
+    with pytest.raises(P.PacketError):
+        P.decode(P.PacketKind.TRACK, raw_nan)

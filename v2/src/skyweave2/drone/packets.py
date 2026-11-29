@@ -158,6 +158,11 @@ class TrackPacket:
     sight in NED, a unit vector, and its time derivative (1/s). A packet has
     all six or none; one without them (made before V-D10, or by another
     tracker) is still a v1 track packet.
+
+    ``dw`` (V-D9, additive, [P2c]): the rate of ``w`` in px/s, the tracker's
+    width-filter rate; positive while the box grows. One optional field of
+    any finite value. A packet without it (made before V-D9, or by another
+    tracker) is still a v1 track packet and has no time to contact ([G2a]).
     """
 
     t_cap: int
@@ -178,6 +183,7 @@ class TrackPacket:
     dlos_n: float | None = None
     dlos_e: float | None = None
     dlos_d: float | None = None
+    dw: float | None = None
     v: int = WIRE_VERSION
 
     @property
@@ -588,6 +594,7 @@ def from_obj(kind: PacketKind, obj: Any) -> Packet:
             misses=_int(o, "misses", 0),
             age_frames=_int(o, "age_frames", 1),
             **_los_from(o),
+            dw=_float(o, "dw") if "dw" in o else None,  # [P2c] (V-D9): additive
         )
         if not (pkt.w > 0.0 and pkt.h > 0.0):
             raise PacketError("track w and h must be > 0")
@@ -661,6 +668,8 @@ def to_obj(packet: Packet) -> dict[str, Any]:
             if any(val is None for val in los.values()):
                 raise ValueError("a track packet carries all six los fields or none ([P2])")
             out_trk.update(los)
+        if packet.dw is not None:  # [P2c] (V-D9): one optional field
+            out_trk["dw"] = packet.dw
         return out_trk
     if isinstance(packet, MissionStatePacket):
         trial = packet.trial

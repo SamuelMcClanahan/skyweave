@@ -13,7 +13,9 @@ nowhere else:
   tracker's order, as a TRK input stamped like the detection.
 - TRK (a track packet): ``mission.on_track``; then ``guidance.on_track`` with
   the mission view after that packet; then each guidance event goes to
-  ``mission.on_guidance`` as its own GDE input ([M2]).
+  ``mission.on_guidance`` as its own GDE input ([M2]). The [G2a] time-to-contact
+  check (V-D9) reads the same packet and view. It is a log: it changes no
+  output, no record and no state the mission or guidance reads.
 - CMD (a command with its authentication result): ``mission.on_command``.
 - HB (a UI poll that carried the token, [U6], E1-D15):
   ``mission.on_ground_heartbeat``.
@@ -74,6 +76,7 @@ was a heartbeat.
 
 from __future__ import annotations
 
+import logging
 import struct
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -93,6 +96,7 @@ from skyweave2.drone.guidance import (
     Guidance,
     GuidanceConfig,
     MissVector,
+    TauCheck,
     make_law,
     miss_vector,
 )
@@ -125,6 +129,8 @@ from skyweave2.drone.vehicle_state import (
     parse_frames,
     rc_approve_cmd_id,
 )
+
+log = logging.getLogger(__name__)
 
 DEFAULT_LAW = "pure_pursuit"
 
@@ -328,6 +334,12 @@ class CompanionCore:
         self.tracker = (
             None if config.tracker is None else Tracker(config.tracker, config.camera, vehicle)
         )
+        # V-D9, [G2a]: time to contact against the size range. A log only:
+        # its counters reach no packet and no record, and nothing steers on it.
+        self.tau = TauCheck(config.camera, config.guidance)
+        self.tau_errors = 0
+        """Track packets on which the [G2a] check raised (E2a5-F13). The
+        failure is caught: it changes no output and no record."""
         self._recorder = recorder
         self._last_t: int | None = None
         if recorder is not None:
@@ -440,8 +452,20 @@ class CompanionCore:
             self._recorder.packet(t, pkt)
         self.mission.on_track(pkt, t)
         self._after_input(t, out)
-        for ev in self.guidance.on_track(pkt, t, self.mission.view(), self.vehicle):
+        view = self.mission.view()
+        for ev in self.guidance.on_track(pkt, t, view, self.vehicle):
             self._guidance_event(ev, out)
+        # [G2a] (V-D9): a log only, on the view guidance read. A log must
+        # never drop the frame's outputs, so a failure in it is caught and
+        # counted (E2a5-F13). Replay catches and counts the same ones ([R3]).
+        try:
+            self.tau.on_track(
+                pkt, view, self.vehicle.velocity_ned(t), self.vehicle.attitude_at(pkt.t_cap)
+            )
+        except Exception:  # noqa: BLE001 - whatever the log raises, the outputs go out
+            self.tau_errors += 1
+            if self.tau_errors == 1:
+                log.exception("the [G2a] time-to-contact check failed; no output changed")
 
     def _input_stamp(self, t_rx: int) -> int:
         if isinstance(t_rx, bool) or not isinstance(t_rx, int) or t_rx < 0:
