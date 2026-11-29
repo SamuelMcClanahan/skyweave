@@ -5,7 +5,7 @@
   "ch6_us",
   "ch7_us"
  ],
- "contract_sha256": "6df93b371946bb07575f2c2f536ed812dcc8643a77e54a9b497c2ff103923238",
+ "contract_sha256": "02e7d70143669378838fe97f7889d2d23e0547e141ea7319b8d4755ebac93560",
  "null_means": "the transmitter sends nothing",
  "sequences": [
   {
@@ -23,6 +23,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -64,6 +65,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -105,6 +107,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -158,6 +161,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -211,6 +215,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -252,6 +257,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -323,6 +329,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -382,6 +389,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -435,6 +443,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -470,6 +479,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -523,6 +533,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -600,6 +611,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -689,6 +701,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -742,6 +755,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -790,6 +804,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -837,6 +852,7 @@
    ],
    "start": {
     "arm_high": false,
+    "arm_seen_low": true,
     "button": false,
     "mode": "low",
     "saved_stage_1": false,
@@ -859,6 +875,7 @@
    ],
    "start": {
     "arm_high": false,
+    "arm_seen_low": false,
     "button": false,
     "mode": "low",
     "saved_stage_1": false,
@@ -870,17 +887,18 @@
    "end_ms": 4000,
    "events": [],
    "name": "power_on_arm_high",
-   "purpose": "Power-on with the arm switch high: channel 5 is high from the first frame. The transmitter cannot know that it is not in flight.",
+   "purpose": "Power-on with the arm switch high: channel 5 is high from the first frame. The transmitter cannot know that it is not in flight. By B-D16 it comes up in stage 1: channel 7 is high from the first frame too.",
    "series": [
     [
      0,
      2000,
      1000,
-     1000
+     2000
     ]
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": false,
     "button": false,
     "mode": "low",
     "saved_stage_1": false,
@@ -903,6 +921,7 @@
    ],
    "start": {
     "arm_high": false,
+    "arm_seen_low": false,
     "button": true,
     "mode": "low",
     "saved_stage_1": false,
@@ -944,10 +963,65 @@
    ],
    "start": {
     "arm_high": false,
+    "arm_seen_low": false,
     "button": false,
     "mode": "low",
     "saved_stage_1": true,
     "saved_stage_2": true,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 16000,
+   "events": [
+    [
+     2000,
+     {
+      "arm_high": false
+     }
+    ],
+    [
+     12000,
+     {
+      "arm_high": true
+     }
+    ]
+   ],
+   "name": "power_on_arm_high_then_reset",
+   "purpose": "Power-on with the arm switch high: stage 1 by B-D16. Then the arm switch goes low with the throttle low: the reset clears stage 1 after the reset time. The arm switch high again gives channel 5 high and no new stage 1.",
+   "series": [
+    [
+     0,
+     2000,
+     1000,
+     2000
+    ],
+    [
+     2000,
+     1000,
+     1000,
+     2000
+    ],
+    [
+     8010,
+     1000,
+     1000,
+     1000
+    ],
+    [
+     12000,
+     2000,
+     1000,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "arm_seen_low": false,
+    "button": false,
+    "mode": "low",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
     "throttle_us": 1000
    }
   },
@@ -968,7 +1042,7 @@
     ]
    ],
    "name": "tx_restart_idle",
-   "purpose": "The transmitter restarts in a flight with no stop: it comes back idle with channel 5 high.",
+   "purpose": "The transmitter restarts in a flight with no stop. By B-D16 it comes back in stage 1: channel 7 high and channel 5 high.",
    "series": [
     [
      0,
@@ -986,11 +1060,12 @@
      7000,
      2000,
      1500,
-     1000
+     2000
     ]
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -1056,6 +1131,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -1104,7 +1180,7 @@
     ]
    ],
    "name": "tx_restart_stage_1_lost",
-   "purpose": "The transmitter restarts 2 s after press 1: the latch was not saved yet. Channel 7 comes back LOW. A new press gives stage 1 again, not stage 2.",
+   "purpose": "The transmitter restarts 2 s after press 1: the latch was not saved yet. By B-D16 it comes back in stage 1, because the arm switch is high: channel 7 is high in the first frame. The press 4 s after the restart is held for 1 s. It is a press 2: channel 5 goes low.",
    "series": [
     [
      0,
@@ -1128,17 +1204,18 @@
      8000,
      2000,
      1500,
-     1000
+     2000
     ],
     [
-     12000,
-     2000,
+     12610,
+     1000,
      1500,
      2000
     ]
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -1222,6 +1299,247 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 16000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ],
+    [
+     8000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     12000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_restart_stage_2_lost",
+   "purpose": "Both stages from the button, then the transmitter restarts 1.4 s after stage 2: neither latch was saved. The arm switch stays high. By B-D16 it comes back in stage 1: channel 7 high, and channel 5 high again (B-F84).",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ],
+    [
+     8000,
+     null,
+     null,
+     null
+    ],
+    [
+     12000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "arm_seen_low": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 16000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ],
+    [
+     7000,
+     {
+      "arm_high": false
+     }
+    ],
+    [
+     8000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     12000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_restart_stage_2_lost_arm_low",
+   "purpose": "As above, but the pilot sets the arm switch to disarmed after the siren, as the pilot's rule says. The transmitter comes back with channel 5 low and channel 7 low: a start with the arm switch low is not stage 1.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ],
+    [
+     8000,
+     null,
+     null,
+     null
+    ],
+    [
+     12000,
+     1000,
+     1500,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "arm_seen_low": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 8000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     3000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     3300,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_watchdog_restart_stage_1",
+   "purpose": "A fast restart 1 s after press 1, as after a watchdog reset: no frames for 0.3 s (a guess). The latch was not saved. By B-D16 channel 7 is high again in the first frame back.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     3000,
+     null,
+     null,
+     null
+    ],
+    [
+     3300,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -1287,6 +1605,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,
@@ -1352,6 +1671,7 @@
    ],
    "start": {
     "arm_high": true,
+    "arm_seen_low": true,
     "button": false,
     "mode": "centre",
     "saved_stage_1": false,

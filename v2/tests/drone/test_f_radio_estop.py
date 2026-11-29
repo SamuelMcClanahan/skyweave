@@ -1,8 +1,9 @@
 """F series: the transmitter side of the two-stage emergency stop (decision B-D13,
 DRONE_CONTRACTS_D0.md §11.4; findings B-F75 to B-F82, and B-F87 to B-F89 after the
-review). One momentary button, pressed two times: press 1 lands the vehicle (stage 1,
-RC channel 7), press 2 stops the motors (stage 2, RC channel 5). The FC side is B-D12
-and B-D10.
+review; decision B-D16, a start with the arm switch high,
+finding B-F93). One momentary button, pressed two times: press 1 lands the
+vehicle (stage 1, RC channel 7), press 2 stops the motors (stage 2, RC channel 5). The FC
+side is B-D12 and B-D10.
 
 Four things live in four places, and this file ties them:
 
@@ -244,9 +245,18 @@ def test_bd13_reset_time_is_above_the_fc_disarm_time(disarm_delay_s: float, hold
 # ---------------------------------------------------------------------------
 
 
-def _trace(events: tuple[Any, ...], end_ms: int, start: Any = FLY, saved=(False, False)):
-    seq = ref.Sequence("test", "", end_ms, tuple(events), start, saved)
-    return ref.trace(seq, CONTRACT)
+def _trace(
+    events: tuple[Any, ...],
+    end_ms: int,
+    start: Any = FLY,
+    saved=(False, False),
+    power_on: bool = False,
+    contract: dict[str, Any] = CONTRACT,
+):
+    """``power_on`` False: the series begins after a normal start (the arm switch was low
+    before t = 0). True: t = 0 is a start of the transmitter (B-D16)."""
+    seq = ref.Sequence("test", "", end_ms, tuple(events), start, saved, not power_on)
+    return ref.trace(seq, contract)
 
 
 def _press(t_ms: int, held_ms: int) -> tuple[Any, Any]:
@@ -603,12 +613,15 @@ def test_bd13_reset_time(low_for_ms: int, resets: bool) -> None:
 
 
 def test_bd13_power_on_states() -> None:
-    """B-D13: at power-on the transmitter is idle and channel 5 is the arm switch. It is
-    low with the switch low. It is high from the first frame with the switch high: a
-    transmitter that restarts in flight must not stop the motors."""
-    assert _frame_at(_trace((), 1000, GROUND), 0).ch5 == LOW
-    first = _frame_at(_trace((), 1000, replace(GROUND, arm_high=True)), 0)
-    assert (first.ch5, first.ch7, first.stage_1) == (HIGH, LOW, False)
+    """B-D13, B-D16: at power-on channel 5 is the arm switch. It is low with the switch
+    low, and the transmitter is idle. It is high from the first frame with the switch high:
+    a transmitter that restarts in flight must not stop the motors. Since B-D16 a start
+    with the switch high is stage 1: channel 7 is high from the first frame too (before
+    B-D16 it was low)."""
+    low = _trace((), 1000, GROUND, power_on=True)
+    assert all((f.ch5, f.ch7, f.stage_1) == (LOW, LOW, False) for _, _, f in low)
+    first = _frame_at(_trace((), 1000, replace(GROUND, arm_high=True), power_on=True), 0)
+    assert (first.ch5, first.ch7, first.stage_2) == (HIGH, HIGH, False)
 
 
 def test_bd13_a_stuck_button_at_power_on_is_stage_1_and_is_reported() -> None:
@@ -632,28 +645,36 @@ def test_bd13_saved_latches_come_back_at_power_on() -> None:
     assert (end.stage_1, end.stage_2, end.ch7) == (False, False, LOW)
 
 
+@pytest.mark.parametrize("arm_high_at_restart", [True, False], ids=["arm_high", "arm_low"])
 @pytest.mark.parametrize(
     ("lost_after_ms", "kept"), [(SAVE_MS - 300, False), (SAVE_MS + 300, True)]
 )
-def test_bd13_restart_keeps_a_latch_that_was_saved(lost_after_ms: int, kept: bool) -> None:
-    """B-D13: a transmitter that restarts later than ``latch_save_delay_s`` after press 1
-    comes back with channel 7 high. One that restarts sooner comes back with channel 7
-    LOW: the case the transmitter cannot close. A new press is then press 1 again: it
-    lands, and it does not stop the motors."""
+def test_bd13_restart_keeps_a_latch_that_was_saved(
+    lost_after_ms: int, kept: bool, arm_high_at_restart: bool
+) -> None:
+    """B-D13, B-D16: a transmitter that restarts later than ``latch_save_delay_s`` after
+    press 1 comes back with the latch from the card: channel 7 high. One that restarts
+    sooner has no latch on the card. With the arm switch low at the restart it comes back
+    with channel 7 LOW, and a new press is press 1 again: it lands, and it does not stop
+    the motors. With the arm switch high (a flight) B-D16 latches stage 1 at the start:
+    channel 7 is high again, and the press is a press 2 (before B-D16: channel 7 low, and
+    press 1 again)."""
     t_lost = 2000 + lost_after_ms
     events = (
         *_press(2000, 200),
         (t_lost, {"power": "lost"}),
+        (t_lost + 2000, {"arm_high": arm_high_at_restart}),
         (t_lost + 4000, {"power": "on"}),
         *_press(t_lost + 8000, 1000),
     )
     trace = _trace(events, t_lost + 12000)
     assert all(f is None for t, _, f in trace if t_lost <= t < t_lost + 4000)
     back = _frame_at(trace, t_lost + 4000)
-    assert (back.ch5, back.ch7) == (HIGH, HIGH if kept else LOW)
+    assert back.stage_1 is kept  # the card, before the first tick after the start
+    assert back.ch7 == (HIGH if kept or arm_high_at_restart else LOW)
     end = _frame_at(trace, t_lost + 12000)
-    assert end.stage_1 and end.stage_2 is kept
-    assert (end.ch5 == LOW) is kept
+    assert end.stage_1
+    assert end.stage_2 is (kept or arm_high_at_restart)
 
 
 @pytest.mark.parametrize(
@@ -695,6 +716,162 @@ def test_bd13_a_normal_switch_off_saves_the_latch_at_once() -> None:
     young it is."""
     events = (*_press(2000, 200), (2500, {"power": "off"}), (6000, {"power": "on"}))
     assert _frame_at(_trace(events, 7000), 6000).ch7 == HIGH
+
+
+SEQ = {seq.name: seq for seq in ref.SEQUENCES}
+
+
+def _back(seq_name: str) -> tuple[Any, Any, int]:
+    """The first frame of the last start in a named series, the last frame, and the time
+    of that start."""
+    trace = ref.trace(SEQ[seq_name], CONTRACT)
+    starts = [
+        t
+        for n, (t, _, f) in enumerate(trace)
+        if f is not None and (n == 0 or trace[n - 1][2] is None)
+    ]
+    return _frame_at(trace, starts[-1]), trace[-1][2], starts[-1]
+
+
+@pytest.mark.parametrize(
+    ("name", "first", "end"),
+    [
+        # (name, (ch5, ch7) in the first frame of the last start, (stage 1, stage 2) at the end)
+        ("tx_restart_idle", (HIGH, HIGH), (True, False)),  # normal flight: now a landing
+        ("tx_restart_stage_1_lost", (HIGH, HIGH), (True, True)),  # the case it is for
+        ("tx_watchdog_restart_stage_1", (HIGH, HIGH), (True, False)),
+        ("tx_restart_stage_1_kept", (HIGH, HIGH), (True, False)),  # as before B-D16
+        ("tx_off_and_on_stage_1", (HIGH, HIGH), (True, False)),  # as before B-D16
+        ("tx_restart_stage_2_kept", (LOW, HIGH), (True, True)),  # as before B-D16
+        ("tx_restart_stage_2_lost", (HIGH, HIGH), (True, False)),  # B-F84: channel 5 high
+        ("tx_restart_stage_2_lost_arm_low", (LOW, LOW), (False, False)),  # the pilot's rule
+        ("power_on_arm_high", (HIGH, HIGH), (True, False)),  # on the ground: stage 1
+        ("power_on_arm_low", (LOW, LOW), (False, False)),  # as before B-D16
+        ("power_on_arm_high_then_reset", (HIGH, HIGH), (False, False)),  # the reset clears it
+    ],
+)
+def test_bd16_what_a_start_sends_in_each_case(
+    name: str, first: tuple[int, int], end: tuple[bool, bool]
+) -> None:
+    """B-D16, B-F84: the cases of the radio README section 3.5, on the named series. A
+    start with the arm switch high sends channel 7 high from its first frame and latches
+    stage 1. Channel 5 follows the arm switch and the stage 2 latch, as before. A start
+    with the arm switch low is as before. Stage 2 at the end of
+    ``tx_restart_stage_1_lost`` is its press 4 s after the restart, held for 1 s: after a
+    start in stage 1 that hold is a press 2."""
+    back, last, t_start = _back(name)
+    assert (back.ch5, back.ch7) == first
+    assert (last.stage_1, last.stage_2) == end
+    trace = ref.trace(SEQ[name], CONTRACT)
+    if first[1] == HIGH and not back.stage_1:  # stage 1 from the rule, not from the card
+        latched = _first([x for x in trace if x[0] >= t_start], lambda f: f.stage_1)
+        assert latched is not None and latched - t_start <= STAGE_1_MAX_MS
+
+
+@pytest.mark.parametrize("high_after_ms", [STEP_MS, TICK_MS, 1000, LOCKOUT_MS + 3000])
+def test_bd16_a_start_with_the_arm_switch_low_never_latches_stage_1(high_after_ms: int) -> None:
+    """B-D16: a start with the arm switch low is as before. The rule sees the switch low in
+    the first frame, and the arm switch high later, even one step later, latches nothing
+    and leaves channel 7 low. The same after a restart with the arm switch low."""
+    for start in (GROUND, replace(FLY, arm_high=False)):
+        trace = _trace(((high_after_ms, {"arm_high": True}),), high_after_ms + 3000, start,
+                       power_on=True)
+        assert all(f.ch7 == LOW and not f.stage_1 for _, _, f in trace), start
+    events = ((1000, {"power": "lost"}), (2000, {"arm_high": False}), (3000, {"power": "on"}),
+              (3000 + high_after_ms, {"arm_high": True}))
+    trace = _trace(events, 3000 + high_after_ms + 3000)
+    assert all(f.ch7 == LOW and not f.stage_1 for _, _, f in trace if f is not None)
+
+
+def test_bd16_the_rule_ends_when_the_arm_switch_was_low_once() -> None:
+    """B-D16: the rule acts from the start until the arm switch is low for the first time.
+    A short low (a motor stop in flight) does not clear the latch: stage 1 stays until the
+    normal reset. After the reset the arm switch high again latches nothing."""
+    high = replace(GROUND, arm_high=True)
+    short = _trace(((3000, {"arm_high": False}), (3100, {"arm_high": True})), 12000, high,
+                   power_on=True)
+    assert all(f.stage_1 and f.ch7 == HIGH for t, _, f in short if t >= TICK_MS)
+    reset = ref.trace(SEQ["power_on_arm_high_then_reset"], CONTRACT)
+    cleared = _first(reset, lambda f: f.ch7 == LOW)
+    assert cleared is not None and cleared - 2000 >= RESET_MS
+    assert all(f.ch7 == LOW and not f.stage_1 for t, _, f in reset if t >= cleared)
+
+
+def _no_press_series(rng: Any) -> tuple[Any, ...]:
+    """Random arm switch moves, throttle moves, power losses and switch-offs. No press."""
+    t, events, on = 0, [], True
+    for _ in range(rng.randint(1, 8)):
+        t += rng.choice([10, 50, 100, 300, 1000, 2500, 5100])
+        kind = rng.random()
+        if not on:
+            events.append((t, {"power": "on"}))
+            on = True
+        elif kind < 0.5:
+            events.append((t, {"arm_high": rng.random() < 0.5}))
+        elif kind < 0.7:
+            events.append((t, {"throttle_us": rng.choice([1000, 1500])}))
+        else:
+            events.append((t, {"power": rng.choice(["off", "lost"])}))
+            on = False
+    if not on:
+        events.append((t + 500, {"power": "on"}))
+    return tuple(events)
+
+
+def test_bd16_the_rule_never_gives_stage_2_and_the_arm_switch_path_does_not_use_it() -> None:
+    """B-D16: the rule sets stage 1 only. In 60 random series with power losses and arm
+    switch moves but no press, stage 2 never latches and channel 5 is the arm switch at
+    every step. With no press, channel 5 is the same frame by frame with the rule on and
+    off in the contract, in the named series and in the random ones: the arm switch path
+    does not use the rule. (With a press it can differ: a hold after a start in stage 1 is
+    a press 2, see the next tests.) Seeded."""
+    import random
+
+    rng = random.Random(20261129)
+    off = copy.deepcopy(CONTRACT)
+    off["stop_logic"]["stage_1_at_start_with_arm_high"] = False
+    cases = [(seq.events, seq.end_ms, seq.start, seq.saved, not seq.arm_seen_low)
+             for seq in ref.SEQUENCES
+             if not seq.start.button and all("button" not in c for _, c in seq.events)]
+    assert len(cases) >= 7
+    for _ in range(60):
+        events = _no_press_series(rng)
+        start = rng.choice([FLY, GROUND, replace(GROUND, arm_high=True)])
+        trace = _trace(events, events[-1][0] + 1000, start, power_on=rng.random() < 0.5)
+        for _, controls, frame in trace:
+            if frame is not None:
+                assert not frame.stage_2 and frame.ch5 == (HIGH if controls.arm_high else LOW)
+        cases.append((events, events[-1][0] + 1000, start, (False, False), True))
+    for events, end_ms, start, saved, power_on in cases:
+        on = _trace(events, end_ms, start, saved, power_on)
+        without = _trace(events, end_ms, start, saved, power_on, off)
+        assert [f and f.ch5 for _, _, f in on] == [f and f.ch5 for _, _, f in without]
+
+
+def test_bd16_the_contract_line_is_load_bearing() -> None:
+    """B-D16: with ``stage_1_at_start_with_arm_high`` false the model is as before B-D16: a
+    power-on with the arm switch high sends channel 7 low and latches nothing."""
+    off = copy.deepcopy(CONTRACT)
+    off["stop_logic"]["stage_1_at_start_with_arm_high"] = False
+    high = replace(GROUND, arm_high=True)
+    assert all(f.ch7 == LOW and not f.stage_1 for _, _, f in _trace((), 3000, high, power_on=True,
+                                                                    contract=off))
+    assert _frame_at(_trace((), 3000, high, power_on=True), 3000).stage_1
+
+
+def test_bd16_after_a_start_in_stage_1_the_stage_1_rules_hold() -> None:
+    """B-D16, B-D17: stage 1 from a start is stage 1. A tap gives nothing more. The button
+    gives stage 2 as in any stage 1: let go, then press and hold, with the hold ending 2.0 s
+    or more after the latch. Before B-D16 a start after a lost latch was idle, and the same
+    hold gave stage 1 only (finding B-F93)."""
+    high = replace(FLY, arm_high=True)
+    tap = _trace(_press(3000, 100), 9000, high, power_on=True)
+    assert _frame_at(tap, 9000).stage_1 and all(not f.stage_2 for _, _, f in tap)
+    early = _trace(_press(LOCKOUT_MS - HOLD_MS - 300, 3000), 9000, high, power_on=True)
+    assert all(not f.stage_2 for _, _, f in early)
+    hold = _trace(_press(3000, 1000), 9000, high, power_on=True)
+    low = _first(hold, lambda f: f.ch5 == LOW)
+    assert low is not None and HOLD_MS <= low - 3000 <= STAGE_2_MAX_MS
 
 
 def test_bd13_fixture_is_what_the_model_writes() -> None:
@@ -856,15 +1033,18 @@ def test_bd13_pocket_channel_5_can_be_high_only_from_the_arm_switch() -> None:
 
 
 def test_bd13_pocket_channel_7_is_the_button_the_pulse_and_the_latch() -> None:
-    """B-D13: channel 7 rests at -100 %. It is +100 % while the button is down (no logical
-    switch in that path), while the press pulse runs, and while stage 1 is latched."""
+    """B-D13, B-D16: channel 7 rests at -100 %. It is +100 % while the button is down (no
+    logical switch in that path), while the press pulse runs, while stage 1 is latched,
+    and from the first frame of a start with the arm switch high (the latch comes one tick
+    later)."""
     first, *others = _lines(7)
     assert (first["srcRaw"], first["weight"], first["swtch"]) == ("MAX", -100, "NONE")
-    assert [(m["srcRaw"], m["weight"], m["mltpx"]) for m in others] == [("MAX", 100, "REPL")] * 3
+    assert [(m["srcRaw"], m["weight"], m["mltpx"]) for m in others] == [("MAX", 100, "REPL")] * 4
     assert [m["swtch"] for m in others] == [
         _switch("stop_button", CONTROLS["stop_button"]["pressed"]),
         LS["press"],
         LS["stage_1"],
+        LS["start_arm_high"],
     ]
 
 
@@ -888,15 +1068,16 @@ def test_bd13_pocket_other_channels_are_plain() -> None:
 
 
 def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
-    """B-D13, B-F87: the two latches are sticky switches that the card keeps. Stage 1 is
-    set by the press pulse. Stage 2 is set by the hold pulse of a new press, and only
-    inside the window. Both clear on the reset switch only. The reset needs the arm
+    """B-D13, B-F87, B-D16: the two latches are sticky switches that the card keeps. Stage 1
+    is set by the press pulse or by a start with the arm switch high. Stage 2 is set by the
+    hold pulse of a new press, and only inside the window. Both clear on the reset switch
+    only. The reset needs the arm
     switch low, the button up and the throttle low. A new press exists after the button
     was up in stage 1 for the release time, until a hold pulse or the end of stage 1."""
     button = _switch("stop_button", CONTROLS["stop_button"]["pressed"])
     arm_low = _switch("arm_switch", CONTROLS["arm_switch"]["low"])
     plain = {"delay": 0, "duration": 0, "andsw": "NONE"}
-    for latch, set_by in (("stage_1", "press"), ("stage_2", "press_2")):
+    for latch, set_by in (("stage_1", "stage_1_set"), ("stage_2", "press_2")):
         switch = _ls(latch)
         assert (switch["func"], switch["def"]) == ("FUNC_STICKY", f"{LS[set_by]},{LS['reset']}")
         assert switch["lsPersist"] == 1 and switch["lsState"] == 0
@@ -940,6 +1121,35 @@ def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
     assert _ls("idle")["def"] == f"!{LS['stage_1']},!{LS['stage_2']}"
     used = {n + 1 for n in MODEL["logicalSw"]}
     assert used == {int(v[1:]) for v in LS.values()}
+
+
+def _readers(name: str) -> set[str]:
+    """The logical switches (``L<n>``) and mix lines (``mix:<name>``) of the Pocket file
+    that read the switch ``name``, with or without ``!``."""
+    out = {f"L{n + 1}" for n, sw in MODEL["logicalSw"].items()
+           if name in {x.lstrip("!") for x in (*sw["def"].split(","), sw["andsw"])}}
+    return out | {f"mix:{m['name']}" for m in MODEL["mixData"] if m["swtch"].lstrip("!") == name}
+
+
+def test_bd16_pocket_start_with_the_arm_switch_high_is_wired_as_the_design_says() -> None:
+    """B-D16: "arm low seen" is an OR of the arm switch low and itself, with no time and no
+    AND switch: only a start clears it. "Start high" is the arm switch high AND not "arm low
+    seen". The stage 1 latch is set by an OR of the press pulse and "start high". All three
+    are plain switches, so they do not mark the model for saving (B-F89). Only the set
+    switch and one channel 7 line read "start high", and only the stage 1 latch reads the
+    set switch: the rule has no path to stage 2 or to channel 5 but through stage 1."""
+    arm_low = _switch("arm_switch", CONTROLS["arm_switch"]["low"])
+    plain = {"delay": 0, "duration": 0, "andsw": "NONE", "lsPersist": 0}
+    seen, start, set_1 = (_ls(n) for n in ("arm_low_seen", "start_arm_high", "stage_1_set"))
+    assert (seen["func"], seen["def"]) == ("FUNC_OR", f"{arm_low},{LS['arm_low_seen']}")
+    assert (start["func"], start["def"]) == ("FUNC_AND", f"!{arm_low},!{LS['arm_low_seen']}")
+    assert (set_1["func"], set_1["def"]) == ("FUNC_OR", f"{LS['press']},{LS['start_arm_high']}")
+    for switch in (seen, start, set_1):
+        assert {k: switch[k] for k in plain} == plain
+    assert _readers(LS["arm_low_seen"]) == {LS["arm_low_seen"], LS["start_arm_high"]}
+    assert _readers(LS["start_arm_high"]) == {LS["stage_1_set"], "mix:Start"}
+    assert _readers(LS["stage_1_set"]) == {LS["stage_1"]}
+    assert [m["destCh"] + 1 for m in MODEL["mixData"] if m["name"] == "Start"] == [7]
 
 
 def test_bd13_pocket_times_are_the_contract_times() -> None:
@@ -1035,3 +1245,4 @@ def test_bf88_pocket_func_comes_before_def() -> None:
         entry = model[table][n]
         model[table][n] = {"def": entry["def"], **{k: v for k, v in entry.items() if k != "def"}}
     assert def_before_func_problems(model) == ["logicalSw[3]", "customFn[0]"]
+

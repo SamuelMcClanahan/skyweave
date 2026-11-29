@@ -53,7 +53,7 @@ channels:
     fc_param: RC7_OPTION
     fc_value: 18                # LAND mode
     states: {low: no_request, high: land}
-    rule: "high while the stop button is down or stage 1 is latched"
+    rule: "high while the stop button is down or stage 1 is latched, and from the first frame of a start with the arm switch high (B-D16)"
   8:
     role: approve
     fc_param: RC8_OPTION
@@ -76,8 +76,13 @@ stop_logic:
   reset_throttle_below_us: 1040   # -90 % of the stick
   latch_save_delay_s: 5.0       # a latch survives a transmitter restart this long after it changed
   button_stuck_warn_s: 5.0      # the transmitter warns when the button is down this long
+  # B-D16: at the transmitter's start, with the arm switch high, stage 1 is latched.
+  # Channel 7 is high from the first frame. The rule acts only until the arm switch is
+  # low for the first time after the start. It never sets stage 2.
+  stage_1_at_start_with_arm_high: true
 
 # The reset time must be above the time the FC needs to disarm after a motor
 # stop: half of DISARM_DELAY in the FC file (B-D10). Then no latch clears while
 # the FC can still start the motors again.
 reset_margin_over_fc_disarm_s: 0.5
+

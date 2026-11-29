@@ -1,5 +1,6 @@
 IN FLIGHT: press RTN
 and move NO switch.
+ = LAND
 -- on the ground: --
 MODEL NOT TESTED
 BENCH: PROPS OFF

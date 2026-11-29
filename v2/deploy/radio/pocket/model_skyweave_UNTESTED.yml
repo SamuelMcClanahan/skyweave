@@ -207,6 +207,23 @@ mixData:
     flightModes: 000000000
     offset: 0
     name: Land
+  - destCh: 6
+    srcRaw: MAX
+    weight: 100
+    swtch: L16
+    curve:
+      type: 0
+      value: 0
+    delayUp: 0
+    delayDown: 0
+    speedUp: 0
+    speedDown: 0
+    carryTrim: 0
+    mltpx: REPL
+    mixWarn: 0
+    flightModes: 000000000
+    offset: 0
+    name: Start
   - destCh: 7
     srcRaw: SA
     weight: 100
@@ -297,7 +314,7 @@ logicalSw:
     lsState: 0
   1:
     func: FUNC_STICKY
-    def: "L1,L5"
+    def: "L17,L5"
     delay: 0
     duration: 0
     andsw: NONE
@@ -397,6 +414,30 @@ logicalSw:
     delay: 0
     duration: 0
     andsw: L11
+    lsPersist: 0
+    lsState: 0
+  14:
+    func: FUNC_OR
+    def: "SD0,L15"
+    delay: 0
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  15:
+    func: FUNC_AND
+    def: "!SD0,!L15"
+    delay: 0
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  16:
+    func: FUNC_OR
+    def: "L1,L16"
+    delay: 0
+    duration: 0
+    andsw: NONE
     lsPersist: 0
     lsState: 0
 customFn:
