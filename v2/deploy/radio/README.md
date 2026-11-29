@@ -164,13 +164,24 @@ hammering on the button turns a landing into a fall. Three rules prevent it:
    Taps never reach 0.5 s, however many there are.
 3. **A lockout, 2.0 s.** The hold of press 2 must end 2.0 s or more after
    stage 1 was latched. A pilot who presses hard two times in the first
-   second gets a landing. The voice says "landing" inside the lockout, so
+   second and lets go gets a landing. The voice says "landing" inside the lockout, so
    the pilot knows the state before the button can stop the motors.
 
 A hold that reaches its 0.5 s uses the press up, whatever it gave. So a
 press that reaches its hold time inside the lockout gives nothing, also
 when it stays down past the lockout, and also when the contact then opens
 for a moment. Release for 0.3 s or more and press again.
+
+One case is different (second review pass, B-F87). A second press starts
+inside the lockout and stays down past it, and its contact opens for a
+moment before its 0.5 s are complete. The break starts the 0.5 s again, so
+the hold can end after the lockout, and that gives stage 2. Example: press
+again 1.1 s after press 1 and hold, with one break of 20 ms 0.4 s into that
+press. Stage 2 comes 2.2 s after press 1, in 10 of 10 phases of the tick
+(reference model and the reviewer's emulation). With a clean contact the
+same press gives nothing. A test states both results. The other rule, "a
+break uses the press up", is not built: it is open point 8 of section 11.
+So the pilot rule is load-bearing: **press 1 is a tap; let go.**
 
 A contact break inside a valid press 2 does not lose the press. The 0.5 s
 start again at the end of the break, and stage 2 comes that much later.

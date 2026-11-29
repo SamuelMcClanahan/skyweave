@@ -460,6 +460,22 @@ def test_bf87_a_used_press_needs_a_real_release() -> None:
         assert _frame_at(_trace(again, 12000), 12000).stage_2, phase_ms
 
 
+def test_bf87_a_second_press_inside_the_lockout_gives_stage_2_only_with_a_contact_break() -> None:
+    """B-F87, second review pass: the result as it is. A second press that starts 1.1 s
+    after press 1 and stays down gives nothing with a clean contact: its hold ends
+    inside the lockout and the press is used up. With one contact break of 20 ms, 0.4 s
+    into that press, the hold starts again and ends after the lockout: stage 2, at every
+    phase of the tick, and never sooner than the lockout."""
+    for phase_ms in PHASES_MS:
+        t1 = 2000 + phase_ms
+        clean = [*_press(t1, 100), *_press(t1 + 1100, 4000)]
+        assert _stage_1_only(clean, 12000), phase_ms
+        broken = (*_press(t1, 100), *_squeeze(t1 + 1100, 4000, 400, 20))
+        low = _first(_trace(broken, 12000), lambda f: f.ch5 == LOW)
+        assert low is not None, phase_ms
+        assert low - t1 >= LOCKOUT_MS, phase_ms
+
+
 def test_bf87_a_new_press_does_not_outlive_the_reset() -> None:
     """B-F87: a real release in stage 1 makes a new press. The reset on the ground ends
     it with stage 1. In the next flight the pilot hammers the button from press 1 on and
