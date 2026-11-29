@@ -30,10 +30,16 @@ logical_switches:
   press: L1                   # one pulse for each press of the button
   stage_1: L2                 # latch
   stage_2_window: L3          # stage 1 is older than the lockout
-  press_2: L4                 # the button was held for the hold time, window open
+  press_2: L4                 # the hold pulse of a new press, window open
   reset: L5                   # arm low, button up, throttle low, for the reset time
   stage_2: L6                 # latch
   throttle_low: L7
   announce_landing: L8        # stage 1 and not stage 2
   button_stuck: L9
   idle: L10
+  # Press 2 (finding B-F87). L11 must stay below L12: EdgeTX works the switches out in
+  # number order, and L11 must read the hold pulse one pass late.
+  new_press_keep: L11         # stage 1, and no hold pulse in the pass before
+  hold: L12                   # one pulse when the button was down for the hold time
+  release: L13                # stage 1, and the button was up for the release time
+  new_press: L14              # a release came, and no hold pulse since (holds itself)
