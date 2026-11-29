@@ -1,7 +1,7 @@
 """F series: the transmitter side of the two-stage emergency stop (decision B-D13,
 DRONE_CONTRACTS_D0.md §11.4; findings B-F75 to B-F82, and B-F87 to B-F89 after the
-review; decision B-D16, a start with the arm switch high,
-finding B-F93). One momentary button, pressed two times: press 1 lands the
+review; decision B-D16, a start with the arm switch high, and B-D17, the pilot's rules,
+findings B-F93 and B-F94). One momentary button, pressed two times: press 1 lands the
 vehicle (stage 1, RC channel 7), press 2 stops the motors (stage 2, RC channel 5). The FC
 side is B-D12 and B-D10.
 
@@ -1246,3 +1246,79 @@ def test_bf88_pocket_func_comes_before_def() -> None:
         model[table][n] = {"def": entry["def"], **{k: v for k, v in entry.items() if k != "def"}}
     assert def_before_func_problems(model) == ["logicalSw[3]", "customFn[0]"]
 
+
+# ---------------------------------------------------------------------------
+# 4. The pilot's rules: one table, the same words everywhere (decision B-D17)
+# ---------------------------------------------------------------------------
+
+RULE_DOCS = {
+    "radio README section 6": (RADIO_DIR / "README.md", "## 6. ", "## 7. "),
+    "FC README section 12.3": (FC_DIR / "README.md", "### 12.3 ", "**Before power.**"),
+}
+
+
+def _section(path: Path, start: str, end: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    i = text.index(start)
+    return text[i : text.index(end, i + len(start))]
+
+
+def _rows(text: str) -> list[list[str]]:
+    return [[c.strip() for c in line.strip().strip("|").split("|")]
+            for line in text.splitlines() if line.strip().startswith("|")]
+
+
+def pilot_rule_problems(
+    rules: list[dict[str, Any]], docs: dict[str, str], checklist: list[str]
+) -> list[str]:
+    """Each rule whose words a document does not hold: a table row that starts with the
+    rule's stage, do and result, in each README section, and the rule's short form as
+    lines that follow each other in the checklist."""
+    problems = []
+    for n, rule in enumerate(rules):
+        words = [rule["stage"], rule["do"], rule["result"]]
+        for name, text in docs.items():
+            if not any(row[:3] == words for row in _rows(text)):
+                problems.append(f"rule {n + 1}: not a row of the {name}")
+        short = rule["checklist"]
+        if not any(checklist[i : i + len(short)] == short for i in range(len(checklist))):
+            problems.append(f"rule {n + 1}: not in the checklist")
+    return problems
+
+
+def _rule_docs() -> tuple[dict[str, str], list[str]]:
+    docs = {name: _section(*where) for name, where in RULE_DOCS.items()}
+    checklist = (POCKET_DIR / f"{MODEL['header']['name']}.txt").read_text(encoding="utf-8")
+    return docs, checklist.splitlines()
+
+
+def test_bd17_the_pilot_rules_are_the_same_words_everywhere() -> None:
+    """B-D17: the pilot's rules for the stop are one short table, stage by stage, in
+    ``channel_contract.yaml``. The radio README section 6 and the table at the start of
+    the FC README section 12.3 hold each rule as a row with the same words, and the
+    checklist holds each rule's short form, which fits the radio's 21 columns. The table
+    has the rules that B-D17 names, and the rule of B-D16."""
+    rules = CONTRACT["pilot_rules"]
+    docs, checklist = _rule_docs()
+    assert pilot_rule_problems(rules, docs, checklist) == []
+    assert all(len(line) <= 21 for rule in rules for line in rule["checklist"])
+    text = " ".join(f"{r['do']} {r['result']}".lower() for r in rules)
+    for words in ("tap", "press and hold", "2 s", "arm switch to disarmed", "at once",
+                  "also set the arm switch to disarmed", "move no other switch", "reset",
+                  "b-d16"):
+        assert words in text, words
+
+
+def test_bd17_the_rule_check_sees_a_changed_word() -> None:
+    """B-D17: the check fails when one word of a rule changes in one document, or when a
+    line of the checklist's short form is missing."""
+    rules = CONTRACT["pilot_rules"]
+    docs, checklist = _rule_docs()
+    for name in docs:
+        changed = dict(docs)
+        changed[name] = changed[name].replace("Tap the stop button", "Press the stop button", 1)
+        want = [f"rule 1: not a row of the {name}"]
+        assert pilot_rule_problems(rules, changed, checklist) == want
+    short = rules[2]["checklist"]
+    cut = [line for line in checklist if line != short[1]]
+    assert pilot_rule_problems(rules, docs, cut) == ["rule 3: not in the checklist"]

@@ -86,3 +86,38 @@ stop_logic:
 # the FC can still start the motors again.
 reset_margin_over_fc_disarm_s: 0.5
 
+# The pilot's rules for the stop, stage by stage (decision B-D17). This list is the single
+# source. The radio README section 6 and the table at the start of the FC README section
+# 12.3 hold each rule as a table row with these words (stage, do, result). The checklist
+# pocket/SW-UNTEST.txt holds the short form, line by line (21 columns). A fast test fails
+# when a document no longer holds a rule's words. "Land again" from the button is not a
+# rule: B-D17 defers it.
+pilot_rules:
+  - stage: In flight
+    do: Tap the stop button and let go
+    result: "Stage 1: the vehicle lands"
+    checklist: ["SE: tap, let go", " = LAND"]
+  - stage: Stage 1
+    do: Move no other switch
+    result: The vehicle keeps landing
+    checklist: ["Stage 1: move no", " other switch"]
+  - stage: Stage 1
+    do: Let go, then press and hold the stop button, 2 s or more after the tap
+    result: "Stage 2: the motors stop"
+    checklist: ["Let go, then hold SE", " = MOTOR OFF", " (2 s after the tap)"]
+  - stage: Any stage
+    do: Arm switch to disarmed
+    result: The motors stop at once
+    checklist: ["SD up = MOTOR OFF", " at once"]
+  - stage: Stage 2 from the button
+    do: Also set the arm switch to disarmed
+    result: The motors stay stopped after a transmitter restart
+    checklist: ["MOTOR OFF by SE:", "then SD up too."]
+  - stage: Transmitter restart in flight
+    do: Move no switch. Press RTN on each screen
+    result: "Stage 1: the vehicle lands (B-D16)"
+    checklist: ["IN FLIGHT: press RTN", "and move NO switch.", " = LAND"]
+  - stage: On the ground, after a stop
+    do: Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more
+    result: The stop is cleared (the reset)
+    checklist: ["Reset, on the ground:", "SC up (ALT_HOLD), SD", "up, thr low, SE up,", "wait 6 s + 5 s more"]

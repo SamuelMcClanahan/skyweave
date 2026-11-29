@@ -24,10 +24,12 @@ built to send it: the RadioMaster Pocket (EdgeTX, ExpressLRS).
   with the arm switch high comes back in stage 1. It is built in the model,
   the contract and the Pocket file (section 3.5.1, contract finding B-F93).
   It was checked in the same emulation, not on a radio.
+- Decision B-D17: the pilot's rules are one table, with the same words in
+  each document (section 6, contract finding B-F94).
 
 | File | What it is |
 | --- | --- |
-| `channel_contract.yaml` | The single source: channel numbers, roles, values and times. Any transmitter must meet it |
+| `channel_contract.yaml` | The single source: channel numbers, roles, values, times and the pilot's rules (B-D17). Any transmitter must meet it |
 | `estop_reference.py` | Our model of the press logic, in Python. It is not EdgeTX. It runs on no transmitter. It writes the test fixture |
 | `pocket/model_skyweave_UNTESTED.yml` | The EdgeTX model file for the Pocket (EdgeTX 2.12.5) |
 | `pocket/SW-UNTEST.txt` | The checklist that the radio shows when the model starts |
@@ -870,49 +872,68 @@ Not checked, and only a radio or the simulator can show it:
 
 ## 6. The pilot's procedure
 
+### 6.1 The rules, stage by stage (decision B-D17)
+
+Samuel, 2026-11-29: "we should keep rules simple in phases for 2 and
+consistent across all". So the pilot's rules for the stop are one table.
+Its single source is `pilot_rules` in `channel_contract.yaml`. The table at
+the start of the FC README section 12.3 holds the same words. The checklist
+`SW-UNTEST.txt` holds a short form of each rule, from the same list. A fast
+test fails when a document no longer holds a rule's words.
+
+| Stage | Do | Result |
+| --- | --- | --- |
+| In flight | Tap the stop button and let go | Stage 1: the vehicle lands |
+| Stage 1 | Move no other switch | The vehicle keeps landing |
+| Stage 1 | Let go, then press and hold the stop button, 2 s or more after the tap | Stage 2: the motors stop |
+| Any stage | Arm switch to disarmed | The motors stop at once |
+| Stage 2 from the button | Also set the arm switch to disarmed | The motors stay stopped after a transmitter restart |
+| Transmitter restart in flight | Move no switch. Press RTN on each screen | Stage 1: the vehicle lands (B-D16) |
+| On the ground, after a stop | Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more | The stop is cleared (the reset) |
+
+"Land again" from the button is not a rule. Decision B-D17 defers it
+(section 11, point 7).
+
+### 6.2 Notes to the rules
+
+These notes say why, and what the pilot sees. They add no rule.
+
+- **The tap.** The voice says "landing". The vehicle lands where it is. The
+  sticks still move it sideways (FC side: LAND mode). A press that stays
+  down is still the tap: it cannot give stage 2, but it blocks the reset
+  (section 3.3).
+- **Move no other switch.** A move of the mode switch makes the FC leave
+  LAND for the new mode, and the next hold of the button is still stage 2
+  (section 10, point 4). The button is not "another switch": the next rule
+  says what it does.
+- **Press and hold.** Only if the vehicle must come down now. Hold until the
+  siren sounds (0.5 s). The button must have been up for half a second
+  before this press. If no siren comes: let go for half a second and hold
+  again, or use the arm switch. The vehicle falls.
+- **Arm switch to disarmed** is SD up. It needs no wait and does not pass
+  through the press logic.
+- **After stage 2 from the button.** A transmitter that restarts in the
+  first 5 s after stage 2 loses the latch. Channel 5 then comes back high,
+  and the FC starts the motors again when it is not disarmed yet (section
+  3.5; B-F84). With the switch up, channel 5 is low without the latch.
+- **A transmitter restart in flight.** The radio sends nothing until three
+  screens are gone: the throttle warning, the switch warning and the
+  checklist. Press RTN for each, three times in all. Do not put the
+  switches where the warning asks: SD up is a motor stop when the link
+  returns (B-F59). Leave the throttle stick where it is. When the link is
+  back the voice says "landing": the vehicle lands, also when no stop was
+  active before (B-D16, section 3.5.1). The vehicle is then in stage 1, so
+  the stage 1 rules hold: a hold of the button is stage 2.
+- **The reset.** The mode switch comes first. With the mode switch still at
+  centre the reset puts the FC back in GUIDED (FC README, section 12.3).
+  After the "tada" tone, wait 5 s more and touch no trim and no button: the
+  radio writes the cleared state to its card only then (section 3.5).
+
 **Before power.** Transmitter on first. Arm switch (SD) up. Mode switch
 (SC) up. Approve switch (SA) up. Throttle low. Read the checklist and leave
 it with RTN. Listen: no "landing" and no "motor off". If one of them plays,
 wait 6 s for the "tada" tone. Then connect the vehicle's battery (FC README,
 section 12.3).
-
-**Emergency.**
-
-1. Press the stop button (SE) one time. **Press 1 is a tap. Let go.** The
-   voice says "landing". The vehicle lands where it is. The sticks still
-   move it sideways (FC side: LAND mode).
-2. Only if the vehicle must come down now: wait until 2 s have passed, press
-   the button again and **hold it** until the siren sounds (0.5 s). The
-   motors stop. The vehicle falls. The button must have been up for half a
-   second before this press. If no siren comes: let go for half a second
-   and hold again, or use the arm switch.
-3. At any time, with no wait: arm switch (SD) up. The motors stop.
-4. **After stage 2 from the button, also set the arm switch to disarmed**
-   (SD up). A transmitter that restarts in the first 5 s after stage 2
-   loses the latch. Channel 5 then comes back high, and the FC starts the
-   motors again when it is not disarmed yet (section 3.5; B-F84). With the
-   switch up, channel 5 is low without the latch.
-
-**During stage 1.**
-
-- Do not press the button again unless the vehicle must fall.
-- Do not move the mode switch. A move makes the FC leave LAND for the new
-  mode, and the next button press is still press 2 (section 10, point 4).
-
-**After a stage 1 landing, set the mode switch to ALT_HOLD before the
-reset.** Mode switch (SC) up first: ALT_HOLD. Then arm switch up and
-throttle low. Wait for the "tada" tone (6 s). With the mode switch still at
-centre the reset puts the FC back in GUIDED (FC README, section 12.3).
-After the tone, wait 5 s more and touch no trim and no button: the radio
-writes the cleared state to its card only then (section 3.5).
-
-**If the transmitter restarts in flight.** Do not move the arm switch
-(B-F59). Move no other switch and leave the throttle stick where it is. The
-radio sends nothing until three screens are gone: the throttle warning, the
-switch warning and the checklist. Press RTN for each, three times in all.
-Do not put the switches where the warning asks. Listen when it is back.
-"Landing" or "motor off": the state was kept. No voice: the transmitter is
-idle; if a landing was running, press the button again.
 
 **Do not** use "Reset flight" in the air. **Do not** fly this vehicle from
 a different model memory.
@@ -1284,12 +1305,13 @@ names the other.
    (steps A39 to A44, B19). Open: what the FC does with the new series
    (`power_on_arm_high` may still arm the FC on the ground, row 43), and
    whether a hold after such a start should be stage 2 (B-F93).
-7. **A second stage 1 from the button.** The FC side raises it (FC
-   README, section 12.9, point 5). After a landing that did not hold, the
-   FC takes LAND again only when channel 7 goes low for 0.2 s and then
-   high. The press logic as built never puts channel 7 low in stage 1, and
-   a short press in stage 1 does nothing. Not built. It would change rule 2
-   of section 2.
+7. **A second stage 1 from the button ("land again").** Deferred by B-D17:
+   not built (the main session's reading of Samuel's answer). The FC side
+   raised it (FC README, section 12.9, point 5). After a landing that did
+   not hold, the FC takes LAND again only when channel 7 goes low for 0.2 s
+   and then high. The press logic as built never puts channel 7 low in
+   stage 1, and a short press in stage 1 does nothing. If Samuel wants it,
+   it comes as its own decision row.
 
 8. **A contact break inside press 2** (finding B-F87). As built: the 0.5 s
    start again and the press stays valid. The other choice: a break ends
