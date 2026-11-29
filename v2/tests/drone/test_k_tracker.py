@@ -892,3 +892,119 @@ def test_k_e2a4d1_attitude_hold_max_ms_is_a_whole_number_of_ms_from_0_up() -> No
     for bad in (-1, 30.0, True):
         with pytest.raises(ValueError):
             _cfg(attitude_hold_max_ms=bad)
+
+
+# ---------------------------------------------------------------------------
+# Width rate on the track packet (V-D9, E2a-5): [K1], [P2c]
+# ---------------------------------------------------------------------------
+
+
+def _widths(trk: Tracker, widths: list[float], coast: int = 0) -> list[TrackPacket]:
+    """One target at the image center whose box is ``widths[i]`` px wide on
+    frame ``i`` (noise-free), then ``coast`` frames with no box."""
+    pkts = []
+    for i, w in enumerate(widths):
+        pkts += _feed(trk, _det(i, _box(CX, CY, w, 60.0)))
+    for i in range(len(widths), len(widths) + coast):
+        pkts += _feed(trk, _det(i))
+    return pkts
+
+
+@pytest.mark.parametrize("rate", [60.0, -30.0, 0.0], ids=["grows", "shrinks", "static"])
+def test_k_vd9_dw_is_the_width_rate_in_px_per_s(rate: float) -> None:
+    """[K1], [P2], [P2c], V-D9: every packet of the companion's tracker
+    carries ``dw``, the rate state of the width filter in px/s, and its sign
+    is the sign of the box's growth.
+
+    A box whose width is ``80 + rate * t`` px (the test's own script, t in
+    seconds of ``t_cap``) for 1.5 s at 60 fps. The width filter is a
+    constant-rate filter, so on a straight ramp it has no steady error:
+    after the first second ``dw`` is within 1 px/s of the scripted rate
+    (declared tolerance; a rate in px per frame would read 1.0 for 60). A
+    box that does not change gives ``dw`` = 0 exactly on every packet.
+
+    Then the box is gone for 5 frames and the track coasts. A coasting
+    packet's ``dw`` is the predicted rate: it stays what it was, and the
+    packet's own ``w`` moves by ``dw`` times the frame time from one packet
+    to the next. That ties the unit to the packet's own outputs."""
+    widths = [80.0 + rate * (FRAME_MS * i) / 1000.0 for i in range(90)]
+    pkts = _widths(_tracker(), widths, coast=5)
+    assert len(pkts) == 95 and all(p.dw is not None for p in pkts)
+    assert {p.state for p in pkts} == {T, C, CO}
+    seen = pkts[:90]
+    if rate == 0.0:
+        assert all(p.dw == 0.0 for p in pkts)
+        return
+    assert all(abs(p.dw - rate) <= 1.0 for p in seen[60:])
+    coast = pkts[89:]
+    assert all(p.dw == coast[0].dw for p in coast)
+    for a, b in zip(coast, coast[1:], strict=False):
+        assert b.w - a.w == pytest.approx(a.dw * FRAME_MS / 1000.0, abs=1e-9)
+
+
+def test_k_vd9_dw_is_zero_once_a_coasting_width_rests_on_the_floor() -> None:
+    """[P2c], [P2], [K1], V-D9: while a track coasts, ``dw`` is the predicted
+    rate, and it is 0 once the width rests on the size floor. The box of the
+    floor test above (w 30 to 9 px over 8 frames, then the full coast): the
+    first coasting packets shrink (``dw`` < 0); from the packet where ``w``
+    reaches min_size_px on, ``dw`` is 0 and ``w`` stays there."""
+    trk = _tracker()
+    pkts = _widths(trk, [30.0 - 3.0 * i for i in range(8)], coast=trk.config.coast_cap + 1)
+    coast = pkts[8:]
+    floor = trk.config.min_size_px
+    on_floor = [p for p in coast if p.w == floor]
+    above = [p for p in coast if p.w > floor]
+    assert len(on_floor) >= 5 and len(above) >= 2
+    assert all(p.dw < 0.0 for p in above)
+    assert all(p.dw == 0.0 for p in on_floor)
+
+
+def test_k_vd9_publish_dw_false_sends_no_dw_and_changes_nothing_else() -> None:
+    """[K1], [R2], [R3], V-D9 (finding E2a5-F6): the tracker's arithmetic does
+    not depend on ``publish_dw``. On a seeded scene (a target that grows and
+    drifts, with noise, misses and a clutter box), a tracker with
+    ``publish_dw`` false sends packets with no ``dw``, and each one equals the
+    default tracker's packet with its ``dw`` taken off. So a tracker built
+    from a recording made before V-D9 is the tracker that made it."""
+    rng = np.random.default_rng(20261128)
+    dets = []
+    for i in range(120):
+        boxes = []
+        if rng.uniform() >= 0.1:
+            w = 60.0 + 0.8 * i + rng.normal(0.0, 1.5)
+            boxes.append(_box(700.0 + 2.0 * i + rng.normal(0.0, 1.0), 500.0, w, 0.9 * w))
+        if i % 7 == 0:
+            boxes.append(_box(*rng.uniform((100.0, 800.0), (1800.0, 1100.0)), 16.0, 16.0))
+        dets.append(_det(i, *boxes))
+    new, old = _tracker(), _tracker(_cfg(publish_dw=False))
+    n = 0
+    for det in dets:
+        got_new, got_old = _feed(new, det), _feed(old, det)
+        assert all(p.dw is not None for p in got_new) and all(p.dw is None for p in got_old)
+        assert [dataclasses.replace(p, dw=None) for p in got_new] == got_old
+        n += len(got_new)
+    assert n > 120 and any(p.dw != 0.0 for p in got_new)
+
+
+def test_k_vd9_publish_dw_is_a_bool_and_a_missing_key_reads_false() -> None:
+    """[K1], [R2], V-D9 (finding E2a5-F6): ``publish_dw`` is tracker config, a
+    bool, default true. It travels in the config object ([R2]
+    meta.config.tracker) and reads back equal. A tracker object without the
+    key (a recording made before V-D9) reads as false. That is the only key
+    with this rule: without ``recenter_deg`` the object is still refused
+    (E2a4-F11), and so is an unknown key."""
+    cfg = _cfg()
+    obj = cfg.to_obj()
+    assert cfg.publish_dw is True and obj["publish_dw"] is True
+    assert TrackerConfig.from_obj(obj) == cfg
+    off = _cfg(publish_dw=False)
+    assert off.to_obj()["publish_dw"] is False and TrackerConfig.from_obj(off.to_obj()) == off
+    before = {k: v for k, v in obj.items() if k != "publish_dw"}
+    assert TrackerConfig.from_obj(before) == off
+    with pytest.raises(ValueError, match="recenter_deg"):
+        TrackerConfig.from_obj({k: v for k, v in before.items() if k != "recenter_deg"})
+    with pytest.raises(ValueError, match="publish_tau"):
+        TrackerConfig.from_obj({**obj, "publish_tau": True})
+    for bad in (1, 0, "true", None):
+        with pytest.raises(ValueError):
+            _cfg(publish_dw=bad)

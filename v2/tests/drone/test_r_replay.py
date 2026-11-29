@@ -87,6 +87,13 @@ recorder, real MAVLink frames, a step clock): prime at 10100 ms (the last
 ground heartbeat), the switch into GUIDED, takeoff, then an FC tick every
 250 ms and no heartbeat. T18 fired at 15250 ms with ``failsafe:ground_link``.
 The current code cannot make this recording again; do not regenerate it."""
+PRE_V_D9_FIXTURE = FIXTURE.with_name("r_tracker_pre_v_d9.jsonl")
+"""A recording from a core that runs the world-angle tracker, made with the
+code of commit 329c369, the last before V-D9 (E2a-5): the first 46 frames of
+``_tracker_recording(_tracker_detections(seed=20261121))``. Its
+``meta.config.tracker`` has no ``publish_dw`` and its track records carry no
+``dw``. The current code cannot make this recording again; do not
+regenerate it."""
 REGENERATE = os.environ.get("SKYWEAVE_REGENERATE_DRONE_FIXTURES") == "1"
 
 # -- the scripted trial's facts ----------------------------------------------
@@ -1007,6 +1014,62 @@ def test_r2_e2a4f18_recording_without_attitude_hold_max_ms_does_not_read() -> No
     old = _with_tracker_config(lines, lambda tracker: tracker.pop("attitude_hold_max_ms"))
     with pytest.raises(RecordingError, match="attitude_hold_max_ms"):
         replay(old)
+
+
+def test_r3_vd9_recording_made_before_dw_replays_to_its_own_track_records() -> None:
+    """[R3], [R2], [P2c], V-D9 (finding E2a5-F6): a recording made with the
+    world-angle tracker before the width rate existed still reads and still
+    replays exactly. The committed fixture was recorded by the code of commit
+    329c369. Its tracker object has no publish_dw; it reads as false. Replay
+    re-runs the tracker from the detection records and reproduces every track
+    record, none of which carries dw, through a confirmation, a death and a
+    new id. Discrimination: the same recording with publish_dw true in its
+    meta line no longer replays (the tracker then adds dw to every packet),
+    so the key drives replay."""
+    lines = PRE_V_D9_FIXTURE.read_text(encoding="ascii").splitlines()
+    assert "publish_dw" not in json.loads(lines[0])["config"]["tracker"]
+    result = replay(lines)
+    assert result.config.tracker is not None and result.config.tracker.publish_dw is False
+    assert result.mismatch() is None
+    recorded = [p for _, p in result.recorded_tracks]
+    assert len(recorded) == 90 and all(p.dw is None and p.los is not None for p in recorded)
+    assert len({p.track_id for p in recorded}) >= 3
+    assert any(p.state is TrackState.COASTING and p.misses > 5 for p in recorded)  # a death
+
+    def publish(tracker: dict[str, Any]) -> None:
+        tracker["publish_dw"] = True
+
+    assert (replay(_with_tracker_config(lines, publish)).mismatch() or "").startswith("track #0:")
+
+
+def test_r3_vd9_new_recording_carries_dw_and_replay_compares_it() -> None:
+    """[R3], [R2], [P2c], V-D9: a recording made now has publish_dw true in
+    meta.config.tracker and dw on every track record, and it replays
+    exactly. The R series frames with every box 1 % wider per frame, so the
+    width rates are not all zero. Replay compares the field: with one
+    recorded dw moved by 1e-6 px/s, replay reports a track mismatch at that
+    record."""
+    dets = [
+        dataclasses.replace(
+            det,
+            boxes=tuple(dataclasses.replace(b, w=b.w * (1.0 + 0.01 * i)) for b in det.boxes),
+        )
+        for i, det in enumerate(_tracker_detections(seed=20261121))
+    ]
+    lines = _tracker_recording(dets)
+    assert json.loads(lines[0])["config"]["tracker"]["publish_dw"] is True
+    result = replay(lines)
+    assert result.mismatch() is None
+    recorded = [p for _, p in result.recorded_tracks]
+    assert recorded and all(p.dw is not None for p in recorded)
+    assert sum(1 for p in recorded if abs(p.dw) > 1.0) > len(recorded) // 2
+
+    track_lines = [i for i, ln in enumerate(lines) if '"stream":"track"' in ln]
+    idx = track_lines[40]
+    obj = json.loads(lines[idx])
+    obj["pkt"]["dw"] += 1e-6
+    moved = lines[:idx] + [canonical_json(obj).decode("ascii")] + lines[idx + 1 :]
+    assert (replay(moved).mismatch() or "").startswith("track #40:")
 
 
 def test_r2_e2d5_tracker_config_rides_in_meta_and_shares_coast_cap() -> None:

@@ -18,6 +18,10 @@ and three events (``commit``, ``pass_done``, ``hold_complete``):
   (its clock runs on through a short dropout, E1-D14).
 - [G8]-[G11] degraded attitude, the lock, per-state outputs, cadence.
 - [G12] the trial ``v_max`` caps every velocity command (E1-D13).
+- [G2a] time to contact ``tau = w / dw`` from one track packet, and its
+  cross-check against the [G2] size range (V-D9, E2a-5):
+  :func:`time_to_contact` and :class:`TauCheck`. They publish and log.
+  :class:`Guidance` does not read them, so nothing steers on ``tau``.
 
 Time ([M2], [R3]): guidance's "now" is the stamp of the input it processes,
 the record ``t_rx`` of a track packet or the stamp of a setpoint step.
@@ -407,6 +411,178 @@ def make_observation(
         el_body=elevation(los),
         yaw_now=yaw_now,
     )
+
+
+# ---------------------------------------------------------------------------
+# Time to contact ([G2a], V-D9): published and logged, never steered on
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, kw_only=True)
+class TauConfig:
+    """[G2a] constants (contract §9, E2a-5). All Provisional.
+
+    They are not in the recording's ``meta.config``: no recorded stream
+    depends on them ([R2]), so a recording made before V-D9 still reads.
+    """
+
+    tau_max_s: float = 4.0  # the box grows fast enough while w / dw <= this
+    tau_edge_margin_px: float = 8.0  # the raw box lies this far inside the frame
+    tau_vc_min: float = 0.5  # m/s, the least closing speed the cross-check uses
+    tau_ratio_max: float = 2.0  # mismatch outside [1 / tau_ratio_max, tau_ratio_max]
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            val = getattr(self, f.name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"{f.name} must be a number, got {val!r}")
+            if not math.isfinite(val):
+                raise ValueError(f"{f.name} must be finite, got {val!r}")
+        if not (self.tau_max_s > 0.0 and self.tau_vc_min > 0.0):
+            raise ValueError("tau_max_s and tau_vc_min must be > 0")
+        if self.tau_edge_margin_px < 0.0:
+            raise ValueError("tau_edge_margin_px must be >= 0")
+        if not self.tau_ratio_max > 1.0:
+            raise ValueError("tau_ratio_max must be > 1")
+
+    def to_obj(self) -> dict[str, float]:
+        """Run-log form (the harness ``run.json``)."""
+        return {f.name: float(getattr(self, f.name)) for f in fields(self)}
+
+
+TAU_DEFAULTS = TauConfig()
+
+
+def time_to_contact(
+    track: TrackPacket, cam: CameraModel, cfg: TauConfig = TAU_DEFAULTS
+) -> float | None:
+    """[G2a] ``tau = w / dw`` in seconds, or ``None`` when the packet has none.
+
+    Defined only when the packet carries ``dw`` ([P2c]), its state is
+    ``confirmed``, the box grows fast enough (``dw > 0`` and
+    ``w / dw <= tau_max_s``), and the raw box ``u +- w/2``, ``v_px +- h/2``
+    lies at least ``tau_edge_margin_px`` inside the frame
+    ``[-0.5, width - 0.5] x [-0.5, height - 0.5]`` ([C2]) on all four sides
+    (not clipped at the frame edge). It needs neither ``f`` nor ``W`` (V-D9).
+    """
+    dw = track.dw
+    if dw is None or track.state is not TrackState.CONFIRMED or not dw > 0.0:
+        return None
+    tau = track.w / dw
+    if not tau <= cfg.tau_max_s:
+        return None
+    m = cfg.tau_edge_margin_px
+    half_w, half_h = track.w / 2.0, track.h / 2.0
+    if track.u - half_w < -0.5 + m or track.u + half_w > cam.width - 0.5 - m:
+        return None
+    if track.v_px - half_h < -0.5 + m or track.v_px + half_h > cam.height - 0.5 - m:
+        return None
+    return tau
+
+
+@dataclass(frozen=True, kw_only=True)
+class TauSample:
+    """[G2a] one checked packet: ``rho = Z / (v_c * tau)``."""
+
+    t_cap: int
+    track_id: int
+    tau_s: float
+    z_m: float  # [G2] depth along the optical axis, f W / w
+    v_close: float  # the vehicle's own speed along the optical axis, m/s
+    rho: float
+    mismatch: bool
+
+
+class TauCheck:
+    """[G2a] the cross-check of the size range against time to contact, and
+    its log (V-D9). It reads packets; it never steers.
+
+    The box width follows the depth along the optical axis, ``w = f W / Z``,
+    so ``tau`` is that depth over its rate. The check therefore compares the
+    [G2] depth ``Z`` with the vehicle's speed along the optical axis,
+    ``v_c = v_ned . k``, where ``k`` is the axis in NED at ``t_cap``:
+    ``rho = Z / (v_c * tau)`` (E2a5-F14; range against the speed along the
+    line of sight is right only for a target on the axis). A static target
+    and a steady attitude are assumed.
+
+    ``rho`` estimates the factor by which the primed ``W`` is wrong: with an
+    exact ``tau`` it is 1 for a correct ``W`` and k when the primed ``W`` is
+    k times the true width. ``checked`` and ``mismatch`` count packets;
+    ``ratio_gmean`` is the geometric mean of ``rho`` over the checked
+    packets.
+    """
+
+    def __init__(
+        self, cam: CameraModel, guidance: GuidanceConfig, config: TauConfig = TAU_DEFAULTS
+    ) -> None:
+        self.cam = cam
+        self.guidance = guidance
+        self.config = config
+        self.checked = 0
+        self.mismatch = 0
+        self.last: TauSample | None = None
+        self._ln_sum = 0.0
+
+    @property
+    def ratio_gmean(self) -> float | None:
+        """The geometric mean of ``rho``; ``None`` before the first checked packet."""
+        return math.exp(self._ln_sum / self.checked) if self.checked else None
+
+    def counters(self) -> dict[str, Any]:
+        """Run-log form: the three [G2a] numbers."""
+        return {
+            "tau_checked": self.checked,
+            "tau_mismatch": self.mismatch,
+            "tau_ratio_gmean": self.ratio_gmean,
+        }
+
+    def on_track(
+        self,
+        pkt: TrackPacket,
+        view: MissionViewLike,
+        v_ned: tuple[float, float, float] | None,
+        att_cap: Attitude | None,
+    ) -> TauSample | None:
+        """One track packet with the mission view after it, the FC's newest
+        velocity (``None`` when unknown) and the [G1] attitude sample for
+        the packet's ``t_cap`` (``None`` when attitude-degraded). Returns the
+        sample when the packet is checked ([G2a]), else ``None``."""
+        trial = view.trial
+        if view.state is not MissionState.ENGAGED or trial is None:
+            return None
+        if pkt.track_id != view.engaged_track_id or v_ned is None or att_cap is None:
+            return None
+        cfg = self.config
+        tau = time_to_contact(pkt, self.cam, cfg)
+        if tau is None:
+            return None
+        z, _, source = size_range(pkt, self.cam, trial.target_width_m, self.guidance)
+        if source is not RangeSource.SIZE:
+            return None
+        axis = r_ned_body(att_cap) @ self.cam.rotation()[:, 2]  # the optical axis in NED
+        v_c = float(v_ned[0] * axis[0] + v_ned[1] * axis[1] + v_ned[2] * axis[2])
+        if not v_c >= cfg.tau_vc_min:
+            return None
+        closing = v_c * tau
+        if not (math.isfinite(closing) and closing > 0.0):
+            return None  # the product underflowed: no ratio (E2a5-F13)
+        rho = z / closing
+        if not (math.isfinite(rho) and rho > 0.0):
+            return None  # no finite depth (outside the lens model, V-D11)
+        bad = rho > cfg.tau_ratio_max or rho < 1.0 / cfg.tau_ratio_max
+        self.checked += 1
+        self.mismatch += bad
+        self._ln_sum += math.log(rho)
+        self.last = TauSample(
+            t_cap=pkt.t_cap,
+            track_id=pkt.track_id,
+            tau_s=tau,
+            z_m=z,
+            v_close=v_c,
+            rho=rho,
+            mismatch=bad,
+        )
+        return self.last
 
 
 # ---------------------------------------------------------------------------
