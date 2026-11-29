@@ -111,7 +111,7 @@ Times (all Provisional; `stop_logic` in the contract file):
 | `reset_hold_s` | 6.0 s | Arm switch low, throttle low and button up, for this long, clears the latches |
 | `latch_save_delay_s` | 5.0 s | A latch that is older than this survives a restart of the transmitter |
 | `button_stuck_warn_s` | 5.0 s | The transmitter warns when the button is down this long |
-| `start_settle_s` | 3.0 s | No timer of press 2 counts before this time after a start. It covers the fast ticks of the Pocket after a start (B-F95): it must be 2.9 s or more |
+| `start_settle_s` | 3.0 s | No timer of press 2 counts before this time after a start. It covers the fast ticks of the Pocket after a start (B-F95): it must be 2.9 s or more. The 3.0 s are the model's time. The radio counts 30 ticks, and the fast ticks make that shorter (section 3.5.1) |
 
 ## 3. The press logic as a state machine
 
@@ -730,7 +730,7 @@ switch low). `!` means "not". Times are in tenths of a second.
 | L16 | Start high | AND | `!SD0,!L15` | None | The arm switch is high and was not low since the start (B-D16) |
 | L17 | Set 1 | OR | `L1,L16` | None | What sets stage 1: the press pulse, or a start with the arm switch high |
 | L18 | Pressed | OR | `SE2,L18` | None | The button was down since the start. It holds itself. Only a start clears it (B-F93) |
-| L19 | Settled | OR | `SD0,!SD0` | delay 30 | Always true, 3.0 s after the start. Its 30th tick always comes after the fast ticks of a start (B-F95) |
+| L19 | Settled | OR | `SD0,!SD0` | delay 30 | Always true, 30 ticks after the start: 3.0 s in the model, and sooner on the radio by the fast ticks (section 3.5.1). Its 30th tick always comes after the fast ticks of a start (B-F95) |
 | L20 | Ready | AND | `L2,L18` | AND switch L19 | Stage 1, a press since the start, and the settle time over. Only L3 and L13 read it |
 
 `NONE` as the second input of an AND counts as true.
