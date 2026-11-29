@@ -18,7 +18,7 @@ extendedLimits: 0
 extendedTrims: 0
 throttleReversed: 0
 displayChecklist: 1
-checklistInteractive: 1
+checklistInteractive: 0
 mixData:
   - destCh: 0
     srcRaw: I0
@@ -463,3 +463,5 @@ moduleData:
     channelsCount: 16
     failsafeMode: NOT_SET
 view: 0
+radioGFDisabled: "OFF"
+modelSFDisabled: "ON"

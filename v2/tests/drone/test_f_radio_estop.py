@@ -968,3 +968,54 @@ def test_bd13_pocket_pre_flight_checks_and_feedback() -> None:
     assert not landing & stopped
     assert {f for f, _ in by_switch[LS["button_stuck"]]} == {"PLAY_SOUND"}
 
+
+def test_bf88_pocket_checklist_does_not_block_a_restart_in_flight() -> None:
+    """B-F88: the checklist is not interactive, so the EXIT key (RTN on the Pocket)
+    leaves it. With the interactive form EXIT does nothing, and the radio sends nothing
+    until the pilot has pressed ENTER for each line. The first two lines tell a pilot in
+    flight what to do. No line starts with ``=`` (a tick box in the interactive form,
+    plain text here), and each line fits the 21 columns of the screen."""
+    assert (MODEL["displayChecklist"], MODEL["checklistInteractive"]) == (1, 0)
+    lines = (POCKET_DIR / f"{MODEL['header']['name']}.txt").read_text(encoding="utf-8").splitlines()
+    assert "IN FLIGHT" in lines[0] and "RTN" in lines[0]
+    assert "NO switch" in lines[1]
+    assert all(line and not line.startswith("=") and len(line) <= 21 for line in lines)
+    text = " ".join(lines)
+    assert "tap, let go" in text  # press 1 is a tap (B-F87)
+    assert "MOTOR OFF by SE: then SD up too" in text  # a lost stage 2 latch (B-F84)
+    assert text.index("ALT_HOLD") < text.index("wait 6 s")  # the mode switch before the reset
+
+
+def test_bf88_pocket_voices_do_not_depend_on_a_radio_setting() -> None:
+    """B-F88: EdgeTX runs the model's special functions when the model says ON, or when
+    the model says GLOBAL and the radio setting allows them. The file says ON. The
+    radio's global functions are OFF for this model with the key that EdgeTX reads
+    (``noGlobalFunctions`` works only through a conversion at model load)."""
+    assert MODEL["modelSFDisabled"] == "ON"
+    assert MODEL["radioGFDisabled"] == "OFF"
+    assert {"GLOBAL", "OFF", "ON"} == set(KEYS["enums"]["enum_ModelOverridableEnable"])
+
+
+def def_before_func_problems(model: dict[str, Any]) -> list[str]:
+    """Logical switches and special functions whose ``def`` comes before ``func``. The
+    EdgeTX reader parses ``def`` with the ``func`` it has read so far."""
+    problems = []
+    for table in ("logicalSw", "customFn"):
+        for n, entry in model[table].items():
+            keys = list(entry)
+            if keys.index("func") > keys.index("def"):
+                problems.append(f"{table}[{n}]")
+    return problems
+
+
+def test_bf88_pocket_func_comes_before_def() -> None:
+    """B-F88: in each logical switch and each special function of the file ``func`` is
+    written before ``def`` (``r_logicSw`` and ``r_customFn`` of EdgeTX 2.12.5 read the
+    function from the entry as it is at that moment). The check reports an entry with
+    the other order."""
+    assert def_before_func_problems(MODEL) == []
+    model = copy.deepcopy(MODEL)
+    for table, n in (("logicalSw", 3), ("customFn", 0)):
+        entry = model[table][n]
+        model[table][n] = {"def": entry["def"], **{k: v for k, v in entry.items() if k != "def"}}
+    assert def_before_func_problems(model) == ["logicalSw[3]", "customFn[0]"]

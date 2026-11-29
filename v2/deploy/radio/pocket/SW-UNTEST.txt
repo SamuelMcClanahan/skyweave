@@ -1,15 +1,21 @@
-SKYWEAVE B-D13
+IN FLIGHT: press RTN
+and move NO switch.
+-- on the ground: --
 MODEL NOT TESTED
 BENCH: PROPS OFF
-=Props off/clear
-=SD up  (arm LOW)
-=SC up  (ALT_HOLD)
-=SA up  (appr LOW)
-=Throttle low
+SD SC SA up, thr low
+Scroll down, then RTN
 SE = STOP BUTTON
-1 press  = LAND
-wait 2 s, then
+Press 1: tap, let go
+ = LAND
+Wait 2 s. Press and
 hold 0.5s=MOTOR OFF
 SD up=MOTOR OFF NOW
+MOTOR OFF by SE:
+then SD up too.
+After a landing:
+SC up (ALT_HOLD)
+first. Then SD up,
+thr low, wait 6 s.
 Voice at start =
 latch set: wait 6 s
