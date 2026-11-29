@@ -18,7 +18,7 @@ extendedLimits: 0
 extendedTrims: 0
 throttleReversed: 0
 displayChecklist: 1
-checklistInteractive: 1
+checklistInteractive: 0
 mixData:
   - destCh: 0
     srcRaw: I0
@@ -312,10 +312,10 @@ logicalSw:
     lsPersist: 0
     lsState: 0
   3:
-    func: FUNC_EDGE
-    def: "SE2,5,<"
+    func: FUNC_AND
+    def: "L12,L14"
     delay: 0
-    duration: 0
+    duration: 1
     andsw: L3
     lsPersist: 0
     lsState: 0
@@ -365,6 +365,38 @@ logicalSw:
     delay: 0
     duration: 0
     andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  10:
+    func: FUNC_AND
+    def: "L2,!L12"
+    delay: 0
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  11:
+    func: FUNC_AND
+    def: "SE2,NONE"
+    delay: 6
+    duration: 1
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  12:
+    func: FUNC_AND
+    def: "!SE2,L2"
+    delay: 4
+    duration: 0
+    andsw: NONE
+    lsPersist: 0
+    lsState: 0
+  13:
+    func: FUNC_OR
+    def: "L13,L14"
+    delay: 0
+    duration: 0
+    andsw: L11
     lsPersist: 0
     lsState: 0
 customFn:
@@ -431,3 +463,5 @@ moduleData:
     channelsCount: 16
     failsafeMode: NOT_SET
 view: 0
+radioGFDisabled: "OFF"
+modelSFDisabled: "ON"

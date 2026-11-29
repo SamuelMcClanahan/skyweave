@@ -69,7 +69,8 @@ stop_logic:
   press_min_s: 0.02             # the shortest press that must latch stage 1
   stage_1_latency_max_s: 0.15   # press to a latched stage 1 at the transmitter output
   stage_2_lockout_s: 2.0        # no stage 2 from the button before stage 1 is this old
-  stage_2_hold_s: 0.5           # press 2 must be held this long
+  stage_2_release_min_s: 0.3    # the button must be up this long, with no break, before press 2
+  stage_2_hold_s: 0.5           # press 2 must be down this long, with no break
   stage_2_latency_max_s: 0.75   # start of a valid press 2 to channel 5 low
   reset_hold_s: 6.0             # arm switch low, throttle low, button up: for this long
   reset_throttle_below_us: 1040   # -90 % of the stick

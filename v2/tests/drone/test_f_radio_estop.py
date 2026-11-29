@@ -1,7 +1,8 @@
 """F series: the transmitter side of the two-stage emergency stop (decision B-D13,
-DRONE_CONTRACTS_D0.md §11.4; findings B-F75 to B-F82). One momentary button, pressed two
-times: press 1 lands the vehicle (stage 1, RC channel 7), press 2 stops the motors
-(stage 2, RC channel 5). The FC side is B-D12 and B-D10.
+DRONE_CONTRACTS_D0.md §11.4; findings B-F75 to B-F82, and B-F87 to B-F89 after the
+review). One momentary button, pressed two times: press 1 lands the vehicle (stage 1,
+RC channel 7), press 2 stops the motors (stage 2, RC channel 5). The FC side is B-D12
+and B-D10.
 
 Four things live in four places, and this file ties them:
 
@@ -66,6 +67,7 @@ STEP_MS = round(STOP["step_s"] * 1000)
 TICK_MS = round(STOP["tick_s"] * 1000)
 LOCKOUT_MS = round(STOP["stage_2_lockout_s"] * 1000)
 HOLD_MS = round(STOP["stage_2_hold_s"] * 1000)
+RELEASE_MS = round(STOP["stage_2_release_min_s"] * 1000)
 RESET_MS = round(STOP["reset_hold_s"] * 1000)
 SAVE_MS = round(STOP["latch_save_delay_s"] * 1000)
 STAGE_1_MAX_MS = round(STOP["stage_1_latency_max_s"] * 1000)
@@ -347,6 +349,164 @@ def test_bd13_lockout_after_press_1(start_after_ms: int, stage_2: bool) -> None:
         assert _frame_at(trace, 9000).stage_2 is stage_2, phase_ms
 
 
+PHASES_MS = range(0, TICK_MS, STEP_MS)
+
+
+def _taps(t_ms: int, down_ms: int, up_ms: int, until_ms: int) -> list[Any]:
+    """Taps of ``down_ms`` with releases of ``up_ms``, from ``t_ms`` on. The last tap
+    starts before ``until_ms``."""
+    events: list[Any] = []
+    while t_ms < until_ms:
+        events += _press(t_ms, down_ms)
+        t_ms += down_ms + up_ms
+    return events
+
+
+def _squeeze(t_ms: int, held_ms: int, break_after_ms: int, break_ms: int) -> list[Any]:
+    """One press of ``held_ms`` with one contact break in it."""
+    again_ms = break_after_ms + break_ms
+    return [*_press(t_ms, break_after_ms), *_press(t_ms + again_ms, held_ms - again_ms)]
+
+
+def _stage_1_only(events: list[Any], end_ms: int) -> bool:
+    """Stage 1 is latched at the end, and channel 5 never moved."""
+    trace = _trace(tuple(events), end_ms)
+    return _frame_at(trace, end_ms).stage_1 and all(
+        f.ch5 == HIGH and not f.stage_2 for _, _, f in trace
+    )
+
+
+@pytest.mark.parametrize("break_ms", [30, 100])
+@pytest.mark.parametrize(
+    "break_after_ms", [LOCKOUT_MS - 400, LOCKOUT_MS + 1000], ids=["in_lockout", "after_lockout"]
+)
+def test_bf87_no_fall_from_one_squeeze_with_a_contact_break(
+    break_after_ms: int, break_ms: int
+) -> None:
+    """B-F87, B-D13: the first press is held for 6 s, and the contact opens one time for
+    30 or 100 ms, inside the lockout or after it. That is one press, at every phase of
+    the tick. Before B-F87 the break of 100 ms gave stage 2 in 10 of 10 phases."""
+    for phase_ms in PHASES_MS:
+        events = _squeeze(2000 + phase_ms, 6000, break_after_ms, break_ms)
+        assert _stage_1_only(events, 12000), phase_ms
+
+
+@pytest.mark.parametrize(
+    ("down_ms", "up_ms"), [(90, 20), (70, 30), (150, 50), (300, 90), (450, 90)]
+)
+def test_bf87_no_fall_from_fast_taps_after_the_lockout(down_ms: int, up_ms: int) -> None:
+    """B-F87, B-D13: press 1 is a tap. 3 s later the pilot taps fast for 2 s, with
+    releases under 0.1 s. No tap is down for the hold time, so there is no stage 2, at
+    every phase of the tick. Before B-F87 the taps of 90 ms gave stage 2 in 10 of 10
+    phases, and the taps of 150 ms in 5 of 10."""
+    for phase_ms in PHASES_MS:
+        t1 = 2000 + phase_ms
+        events = [*_press(t1, 100), *_taps(t1 + 3000, down_ms, up_ms, t1 + 5000)]
+        assert _stage_1_only(events, 12000), phase_ms
+
+
+@pytest.mark.parametrize("up_ms", [20, 50, 100, 150])
+@pytest.mark.parametrize("down_ms", [90, 150])
+def test_bf87_no_fall_from_hammering_the_button(down_ms: int, up_ms: int) -> None:
+    """B-F87, B-D13: the pilot hammers the button from press 1 until 5 s after it, past
+    the lockout. No release is a real release, so all of it is press 1. The last tap is
+    then held for 2 s more: still press 1, at every phase of the tick. Before B-F87
+    this gave stage 2 in each of the 8 cases (150 / 50 ms: in 5 of 10 phases)."""
+    for phase_ms in PHASES_MS:
+        t1 = 2000 + phase_ms
+        events = _taps(t1, down_ms, up_ms, t1 + 5000)
+        assert _stage_1_only(events, 12000), phase_ms
+        events[-1] = (events[-1][0] + 2000, {"button": False})
+        assert _stage_1_only(events, 14000), phase_ms
+
+
+@pytest.mark.parametrize(
+    ("up_ms", "stage_2"),
+    [(RELEASE_MS, False), (RELEASE_MS + 200, True)],  # between the two the tick phase decides
+)
+def test_bf87_release_time_before_press_2(up_ms: int, stage_2: bool) -> None:
+    """B-F87: the release time is load-bearing. Press 1 is held past the lockout. A
+    release of ``stage_2_release_min_s`` and a new hold never give stage 2. A release
+    that is 0.2 s longer always does, at every phase of the tick."""
+    for phase_ms in PHASES_MS:
+        t1 = 2000 + phase_ms
+        events = (*_press(t1, 3000), *_press(t1 + 3000 + up_ms, 1500))
+        assert _frame_at(_trace(events, 10000), 10000).stage_2 is stage_2, phase_ms
+
+
+@pytest.mark.parametrize("break_ms", [10, 30, 100, RELEASE_MS - 10])
+def test_bf87_a_break_restarts_the_hold_and_keeps_the_press(break_ms: int) -> None:
+    """B-F87: a valid press 2 whose contact opens after 0.3 s still gives stage 2. The
+    hold time starts again at the end of the break: channel 5 goes low within
+    ``stage_2_latency_max_s`` of that moment and not sooner than the hold time."""
+    for phase_ms in PHASES_MS:
+        t2 = 6000 + phase_ms
+        trace = _trace((*_press(2000, 200), *_squeeze(t2, 2000, 300, break_ms)), 10000)
+        low = _first(trace, lambda f: f.ch5 == LOW)
+        assert low is not None, phase_ms
+        assert HOLD_MS <= low - (t2 + 300 + break_ms) <= STAGE_2_MAX_MS, phase_ms
+
+
+def test_bf87_a_used_press_needs_a_real_release() -> None:
+    """B-F87, B-D13: a second press reaches its hold time inside the lockout and is used
+    up. It stays down past the lockout, and the contact opens for 100 ms: no stage 2,
+    at every phase of the tick (before B-F87: stage 2 in 10 of 10). After a real
+    release, a new hold gives stage 2."""
+    for phase_ms in PHASES_MS:
+        t1 = 2000 + phase_ms
+        used = [*_press(t1, 100), *_squeeze(t1 + 1000, 4000, 2000, 100)]
+        assert _stage_1_only(used, 12000), phase_ms
+        again = (*used, *_press(t1 + 5000 + RELEASE_MS + 200, 1000))
+        assert _frame_at(_trace(again, 12000), 12000).stage_2, phase_ms
+
+
+def test_bf87_a_new_press_does_not_outlive_the_reset() -> None:
+    """B-F87: a real release in stage 1 makes a new press. The reset on the ground ends
+    it with stage 1. In the next flight the pilot hammers the button from press 1 on and
+    then holds it: that is press 1 again, with no stage 2."""
+    for phase_ms in PHASES_MS:
+        t1 = 13000 + phase_ms
+        hammer = _taps(t1, 90, 20, t1 + 5000)
+        hammer[-1] = (hammer[-1][0] + 2000, {"button": False})
+        events = (
+            *_press(2000, 100),
+            (4000, {"arm_high": False, "throttle_us": 1000}),
+            (12000, {"arm_high": True, "throttle_us": 1500}),
+            *hammer,
+        )
+        trace = _trace(events, 22000)
+        assert not _frame_at(trace, 12000).stage_1, phase_ms
+        assert _frame_at(trace, 22000).stage_1, phase_ms
+        assert all(not f.stage_2 for _, _, f in trace), phase_ms
+
+
+def test_bf87_the_contract_refuses_a_release_time_of_zero() -> None:
+    """B-F87: with no release time each contact break would be a new press. The model
+    refuses such a contract."""
+    contract = copy.deepcopy(CONTRACT)
+    contract["stop_logic"]["stage_2_release_min_s"] = 0.0
+    with pytest.raises(ValueError):
+        ref.Timing.from_contract(contract)
+
+
+def test_bf89_a_press_in_the_tick_after_the_reset_is_not_latched() -> None:
+    """B-F89: the latch keeps one "last value" bit for the input it watches, as the
+    EdgeTX sticky switch does. On the first tick after the reset cleared the latch the
+    bit still holds the reset's value. A press that starts less than 0.1 s after the
+    clear is therefore not latched: channel 7 is high only while the button is down.
+    A press that starts 0.1 s after the clear, or later, latches."""
+    reset = _trace(_press(2000, 200), 12000, GROUND)
+    assert _frame_at(reset, 8000).stage_1
+    idle_ms = next(t for t, _, f in reset if t > 2500 and not f.stage_1)
+    for after_ms in range(0, 300, STEP_MS):
+        t2 = idle_ms + after_ms
+        trace = _trace((*_press(2000, 200), *_press(t2, 1000)), t2 + 3000, GROUND)
+        assert all(f.ch7 == HIGH for t, _, f in trace if t2 <= t < t2 + 1000), after_ms
+        end = _frame_at(trace, t2 + 3000)
+        assert end.stage_1 is (after_ms >= TICK_MS), after_ms
+        assert end.ch7 == (HIGH if after_ms >= TICK_MS else LOW), after_ms
+
+
 def test_bd13_the_contract_refuses_a_lockout_that_one_press_could_pass() -> None:
     """B-D13: with a lockout at or below the hold time, one long press would give both
     stages. The model refuses such a contract, and a press pulse shorter than two ticks."""
@@ -480,6 +640,40 @@ def test_bd13_restart_keeps_a_latch_that_was_saved(lost_after_ms: int, kept: boo
     assert (end.ch5 == LOW) is kept
 
 
+@pytest.mark.parametrize(
+    ("press_after_ms", "stale"), [(SAVE_MS - 300, True), (SAVE_MS + 300, False)]
+)
+def test_bf89_the_card_can_hold_the_state_of_before_the_reset(
+    press_after_ms: int, stale: bool
+) -> None:
+    """B-F89: the save delay starts again at each latch change. Both latches are on the
+    card. The reset clears them. A press comes before the save delay of the reset is
+    over, and the transmitter loses power before the delay of that press is over. The
+    card then still holds both latches, and the transmitter comes back with channel 5
+    low. This is a known hazard, not a wanted result. With a press after the save
+    delay the transmitter comes back idle."""
+    on_ground = {"arm_high": False, "throttle_us": 1000}
+    events = (*_press(2000, 200), *_press(6000, 1000), (8000, on_ground))
+    cleared_ms = next(
+        t for t, _, f in _trace(events, 20000) if t > 8000 and not f.stage_1 and not f.stage_2
+    )
+    t_press = cleared_ms + press_after_ms
+    t_lost = t_press + SAVE_MS - 300
+    events = (
+        *events,
+        (t_press - 500, {"arm_high": True, "throttle_us": 1500}),
+        *_press(t_press, 100),
+        (t_lost, {"power": "lost"}),
+        (t_lost + 4000, {"power": "on"}),
+    )
+    trace = _trace(events, t_lost + 5000)
+    before = _frame_at(trace, t_lost - STEP_MS)
+    assert (before.stage_1, before.stage_2, before.ch5) == (True, False, HIGH)
+    back = _frame_at(trace, t_lost + 4000)
+    assert (back.stage_1, back.stage_2) == ((True, True) if stale else (False, False))
+    assert back.ch5 == (LOW if stale else HIGH)
+
+
 def test_bd13_a_normal_switch_off_saves_the_latch_at_once() -> None:
     """B-D13: when the pilot switches the transmitter off, the latch is saved, however
     young it is."""
@@ -502,6 +696,30 @@ def test_bd13_fixture_is_what_the_model_writes() -> None:
             assert row[1:] == [None, None, None] or set(row[1:]) <= {LOW, CENTRE, HIGH}
 
 
+def _changes(series: list[list[Any]], column: int) -> list[Any]:
+    """The values of one column of a fixture series, one entry for each change."""
+    values = [row[column] for row in series]
+    return [v for n, v in enumerate(values) if n == 0 or v != values[n - 1]]
+
+
+def test_bf87_fixture_series_that_the_fc_test_plays_keep_their_shape() -> None:
+    """B-F87, B-D12: a slow SITL test of the FC side reads two series from the fixture by
+    name and asserts the FC's answer at each channel change. ``stage_1_then_stage_2``
+    has one change of channel 7 to high and, later, one change of channel 5 to low.
+    ``tx_off_and_on_stage_1`` has its change of channel 7 to high, a gap with no frames,
+    and channel 7 high again after the gap, with channel 5 high all the time."""
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    series = {s["name"]: s["series"] for s in fixture["sequences"]}
+    both = series["stage_1_then_stage_2"]
+    assert _changes(both, 3) == [LOW, HIGH] and _changes(both, 1) == [HIGH, LOW]
+    t_ch7 = next(row[0] for row in both if row[3] == HIGH)
+    t_ch5 = next(row[0] for row in both if row[1] == LOW)
+    assert t_ch5 - t_ch7 >= LOCKOUT_MS
+    gap = series["tx_off_and_on_stage_1"]
+    assert _changes(gap, 3) == [LOW, HIGH, None, HIGH]
+    assert _changes(gap, 1) == [HIGH, None, HIGH]
+
+
 # ---------------------------------------------------------------------------
 # 3. The Pocket model file (EdgeTX). Not loaded on a radio, not simulated.
 # ---------------------------------------------------------------------------
@@ -515,6 +733,7 @@ LS = ASSIGNMENT["logical_switches"]
 SWITCH = r"!?(?:S[A-E][012]|L[1-9][0-9]?|NONE)"
 LS_DEF = {
     "FUNC_AND": re.compile(rf"{SWITCH},{SWITCH}"),
+    "FUNC_OR": re.compile(rf"{SWITCH},{SWITCH}"),
     "FUNC_STICKY": re.compile(rf"{SWITCH},{SWITCH}"),
     "FUNC_EDGE": re.compile(rf"{SWITCH},\d+,(?:<|-|\d+)"),
     "FUNC_VNEG": re.compile(r"(?:Ail|Ele|Thr|Rud),-?\d+"),
@@ -653,10 +872,11 @@ def test_bd13_pocket_other_channels_are_plain() -> None:
 
 
 def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
-    """B-D13: the two latches are sticky switches that the card keeps. Stage 1 is set by
-    the press pulse. Stage 2 is set by the held press, and only inside the window. Both
-    clear on the reset switch only. The reset needs the arm switch low, the button up and
-    the throttle low."""
+    """B-D13, B-F87: the two latches are sticky switches that the card keeps. Stage 1 is
+    set by the press pulse. Stage 2 is set by the hold pulse of a new press, and only
+    inside the window. Both clear on the reset switch only. The reset needs the arm
+    switch low, the button up and the throttle low. A new press exists after the button
+    was up in stage 1 for the release time, until a hold pulse or the end of stage 1."""
     button = _switch("stop_button", CONTROLS["stop_button"]["pressed"])
     arm_low = _switch("arm_switch", CONTROLS["arm_switch"]["low"])
     plain = {"delay": 0, "duration": 0, "andsw": "NONE"}
@@ -667,8 +887,37 @@ def test_bd13_pocket_logic_is_wired_as_the_design_says() -> None:
         assert {k: switch[k] for k in plain} == plain  # a gate or a time would unlatch it
     assert (_ls("press")["func"], _ls("press")["def"]) == ("FUNC_AND", f"{button},NONE")
     assert _ls("stage_2_window")["def"] == f"{LS['stage_1']},NONE"
-    assert _ls("press_2")["func"] == "FUNC_EDGE" and _ls("press_2")["def"].startswith(button)
+    # Press 2 (B-F87). No Edge switch: its hold count goes on over a release that falls
+    # between two ticks. Each of the switches below is worked out every 10 ms.
+    assert all(switch["func"] != "FUNC_EDGE" for switch in MODEL["logicalSw"].values())
+    hold, release, new_press, keep = (
+        _ls(name) for name in ("hold", "release", "new_press", "new_press_keep")
+    )
+    assert (_ls("press_2")["func"], _ls("press_2")["def"]) == (
+        "FUNC_AND",
+        f"{LS['hold']},{LS['new_press']}",
+    )
     assert _ls("press_2")["andsw"] == LS["stage_2_window"]
+    assert (hold["func"], hold["def"], hold["andsw"]) == ("FUNC_AND", f"{button},NONE", "NONE")
+    assert (release["func"], release["def"], release["andsw"]) == (
+        "FUNC_AND",
+        f"!{button},{LS['stage_1']}",
+        "NONE",
+    )
+    # The new press holds itself through its own state, and its AND switch ends it.
+    assert (new_press["func"], new_press["def"], new_press["andsw"]) == (
+        "FUNC_OR",
+        f"{LS['release']},{LS['new_press']}",
+        LS["new_press_keep"],
+    )
+    assert (keep["func"], keep["def"]) == ("FUNC_AND", f"{LS['stage_1']},!{LS['hold']}")
+    assert {k: keep[k] for k in plain} == plain
+    # EdgeTX works the switches out in number order. The keep switch must read the hold
+    # pulse one pass late, so that press 2 sees the pulse and the new press together.
+    assert int(LS["new_press_keep"][1:]) < int(LS["hold"][1:])
+    # A third sticky switch would start the 5 s save delay of the latches again (B-F89).
+    stickies = {f"L{n + 1}" for n, sw in MODEL["logicalSw"].items() if sw["func"] == "FUNC_STICKY"}
+    assert stickies == {LS["stage_1"], LS["stage_2"]}
     assert _ls("reset")["def"] == f"{arm_low},!{button}"
     assert _ls("reset")["andsw"] == LS["throttle_low"]
     assert _ls("announce_landing")["def"] == f"{LS['stage_1']},!{LS['stage_2']}"
@@ -683,8 +932,13 @@ def test_bd13_pocket_times_are_the_contract_times() -> None:
     assert STOP["tick_s"] == 0.1
     assert _ls("press")["duration"] == round(STOP["press_pulse_s"] * 10)
     assert _ls("stage_2_window")["delay"] == round(STOP["stage_2_lockout_s"] * 10)
-    held, instant = _ls("press_2")["def"].split(",")[1:]
-    assert (int(held), instant) == (round(STOP["stage_2_hold_s"] * 10), "<")
+    # The button is not in step with the tick: a delay of N is over after N-1 to N
+    # tenths. One tenth more makes the contract time the shortest time that can pass.
+    assert _ls("hold")["delay"] == round(STOP["stage_2_hold_s"] * 10) + 1
+    assert _ls("release")["delay"] == round(STOP["stage_2_release_min_s"] * 10) + 1
+    # One tick each: the hold pulse reaches the press 2 switch, and that one the latch.
+    assert (_ls("hold")["duration"], _ls("press_2")["duration"]) == (1, 1)
+    assert (_ls("press_2")["delay"], _ls("release")["duration"]) == (0, 0)
     assert _ls("reset")["delay"] == round(STOP["reset_hold_s"] * 10)
     assert _ls("button_stuck")["delay"] == round(STOP["button_stuck_warn_s"] * 10)
     source, percent = _ls("throttle_low")["def"].split(",")
@@ -713,3 +967,55 @@ def test_bd13_pocket_pre_flight_checks_and_feedback() -> None:
     assert {f for f, _ in landing} == {f for f, _ in stopped} == kinds
     assert not landing & stopped
     assert {f for f, _ in by_switch[LS["button_stuck"]]} == {"PLAY_SOUND"}
+
+
+def test_bf88_pocket_checklist_does_not_block_a_restart_in_flight() -> None:
+    """B-F88: the checklist is not interactive, so the EXIT key (RTN on the Pocket)
+    leaves it. With the interactive form EXIT does nothing, and the radio sends nothing
+    until the pilot has pressed ENTER for each line. The first two lines tell a pilot in
+    flight what to do. No line starts with ``=`` (a tick box in the interactive form,
+    plain text here), and each line fits the 21 columns of the screen."""
+    assert (MODEL["displayChecklist"], MODEL["checklistInteractive"]) == (1, 0)
+    lines = (POCKET_DIR / f"{MODEL['header']['name']}.txt").read_text(encoding="utf-8").splitlines()
+    assert "IN FLIGHT" in lines[0] and "RTN" in lines[0]
+    assert "NO switch" in lines[1]
+    assert all(line and not line.startswith("=") and len(line) <= 21 for line in lines)
+    text = " ".join(lines)
+    assert "tap, let go" in text  # press 1 is a tap (B-F87)
+    assert "MOTOR OFF by SE: then SD up too" in text  # a lost stage 2 latch (B-F84)
+    assert text.index("ALT_HOLD") < text.index("wait 6 s")  # the mode switch before the reset
+
+
+def test_bf88_pocket_voices_do_not_depend_on_a_radio_setting() -> None:
+    """B-F88: EdgeTX runs the model's special functions when the model says ON, or when
+    the model says GLOBAL and the radio setting allows them. The file says ON. The
+    radio's global functions are OFF for this model with the key that EdgeTX reads
+    (``noGlobalFunctions`` works only through a conversion at model load)."""
+    assert MODEL["modelSFDisabled"] == "ON"
+    assert MODEL["radioGFDisabled"] == "OFF"
+    assert {"GLOBAL", "OFF", "ON"} == set(KEYS["enums"]["enum_ModelOverridableEnable"])
+
+
+def def_before_func_problems(model: dict[str, Any]) -> list[str]:
+    """Logical switches and special functions whose ``def`` comes before ``func``. The
+    EdgeTX reader parses ``def`` with the ``func`` it has read so far."""
+    problems = []
+    for table in ("logicalSw", "customFn"):
+        for n, entry in model[table].items():
+            keys = list(entry)
+            if keys.index("func") > keys.index("def"):
+                problems.append(f"{table}[{n}]")
+    return problems
+
+
+def test_bf88_pocket_func_comes_before_def() -> None:
+    """B-F88: in each logical switch and each special function of the file ``func`` is
+    written before ``def`` (``r_logicSw`` and ``r_customFn`` of EdgeTX 2.12.5 read the
+    function from the entry as it is at that moment). The check reports an entry with
+    the other order."""
+    assert def_before_func_problems(MODEL) == []
+    model = copy.deepcopy(MODEL)
+    for table, n in (("logicalSw", 3), ("customFn", 0)):
+        entry = model[table][n]
+        model[table][n] = {"def": entry["def"], **{k: v for k, v in entry.items() if k != "def"}}
+    assert def_before_func_problems(model) == ["logicalSw[3]", "customFn[0]"]

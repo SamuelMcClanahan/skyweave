@@ -16,9 +16,16 @@ and nothing installs it on a transmitter, on the FC or on the Cubie. It has two 
 
 The values and times come from ``channel_contract.yaml`` beside this file. The model
 reads its inputs every ``step_s`` and moves its latches and timers every ``tick_s``,
-because the Pocket's EdgeTX model does the same (sticky and edge switches act on a
-0.1 s tick). A different transmitter may be faster. It may not be slower than the
+because the Pocket's EdgeTX model does the same (sticky switches and every delay act
+on a 0.1 s tick). A different transmitter may be faster. It may not be slower than the
 ``*_latency_max_s`` lines of the contract.
+
+Press 2 (finding B-F87). A press counts as press 2 only after a real release: stage 1
+is latched and the button was up, without a break, for ``stage_2_release_min_s``. A
+shorter release makes no new press. The new press must then be down, without a break,
+for ``stage_2_hold_s``, and that hold must end when stage 1 is older than
+``stage_2_lockout_s``. A break restarts the hold time. It does not make a new press. A
+hold that reaches its time uses the press up, whatever it gave.
 
 The model has no random input and reads no clock. Its output depends only on the
 contract file and on the sequence list below.
@@ -69,6 +76,7 @@ class Timing:
     press_pulse_ms: int
     lockout_ms: int
     hold_ms: int
+    release_ms: int
     reset_hold_ms: int
     reset_throttle_below_us: int
     latch_save_delay_ms: int
@@ -83,6 +91,7 @@ class Timing:
             press_pulse_ms=_ms(s["press_pulse_s"]),
             lockout_ms=_ms(s["stage_2_lockout_s"]),
             hold_ms=_ms(s["stage_2_hold_s"]),
+            release_ms=_ms(s["stage_2_release_min_s"]),
             reset_hold_ms=_ms(s["reset_hold_s"]),
             reset_throttle_below_us=int(s["reset_throttle_below_us"]),
             latch_save_delay_ms=_ms(s["latch_save_delay_s"]),
@@ -90,9 +99,13 @@ class Timing:
         )
         if timing.tick_ms % timing.step_ms:
             raise ValueError("tick_s must be a whole number of steps")
-        for name in ("press_pulse_ms", "lockout_ms", "hold_ms", "reset_hold_ms"):
+        for name in ("press_pulse_ms", "lockout_ms", "hold_ms", "release_ms", "reset_hold_ms"):
             if getattr(timing, name) % timing.tick_ms:
                 raise ValueError(f"{name} must be a whole number of ticks")
+        if timing.release_ms < timing.tick_ms:
+            # With no release time every contact break would make a new press, and one
+            # squeeze with a break in it would give both stages (finding B-F87).
+            raise ValueError("stage_2_release_min_s must be one tick or more")
         if timing.press_pulse_ms < 2 * timing.tick_ms:
             raise ValueError("the press pulse must cover two ticks, or a short press is lost")
         if timing.lockout_ms <= timing.hold_ms:
@@ -148,21 +161,23 @@ class _OnDelay:
 class _Latch:
     """Set by a rising edge of ``set_`` and cleared by a rising edge of ``clear``.
 
-    Both inputs are read on the tick only. A level does nothing: an input that is
-    already true when the latch changes must go false and true again."""
+    Both inputs are read on the tick only. A level does nothing. The latch watches one
+    input at a time: ``set_`` while it is clear and ``clear`` while it is set. It keeps
+    ONE "last value" bit for the input it watches, as the EdgeTX sticky switch does
+    (``switches.cpp``, ``logicalSwitchesTimerTick``). So the bit still holds the old
+    input's value on the first tick after a change. An input that is already true on
+    that tick is not seen as an edge: it must go false and true again (finding B-F89)."""
 
     def __init__(self, state: bool) -> None:
         self.state = state
-        self._prev_set = False
-        self._prev_clear = False
+        self._last = False
 
     def tick(self, set_: bool, clear: bool) -> None:
-        if self.state:
-            if clear and not self._prev_clear:
-                self.state = False
-        elif set_ and not self._prev_set:
-            self.state = True
-        self._prev_set, self._prev_clear = set_, clear
+        now = clear if self.state else set_
+        if now != self._last:
+            self._last = now
+            if now:
+                self.state = not self.state
 
 
 class StopLogic:
@@ -181,15 +196,22 @@ class StopLogic:
         self._stage_1 = _Latch(saved[0])
         self._stage_2 = _Latch(saved[1])
         self.saved = saved
+        self._shown = saved  # the latches as the last frame showed them
         self._save_left_ms: int | None = None
         ticks = timing.tick_ms
         self._window = _OnDelay(timing.lockout_ms // ticks)
         self._reset = _OnDelay(timing.reset_hold_ms // ticks)
         self._stuck = _OnDelay(timing.button_stuck_warn_ms // ticks)
+        # The button is not in step with the tick. A count of N ticks is over after N-1
+        # to N tick periods. The hold and the release count one tick more than their
+        # times, so that the time in the contract is the shortest time that can pass.
+        self._hold = _OnDelay(timing.hold_ms // ticks + 1)
+        self._release = _OnDelay(timing.release_ms // ticks + 1)
         self._pulse_left = 0  # ticks of the press pulse that remain
         self._pulse_armed = True  # the button was up since the last pulse began
-        self._held_ticks = 0  # ticks the button has been down without a break
-        self._hold_reached = False  # true for one tick: the press just reached the hold time
+        self._new_press = False  # a real release came in stage 1, and no hold has used it
+        self._held = False  # the button has been down for the hold time, at the last step
+        self._hold_reached = False  # from the step the hold time is reached to the next tick
 
     @property
     def stage_1(self) -> bool:
@@ -213,7 +235,17 @@ class StopLogic:
             self._pulse_armed = True
         press = self._pulse_left > 0
         window_open = self._window.read(self.stage_1)
-        press_2 = self._hold_reached and window_open
+        # Press 2: a new press, held, with the window open. Every step with the button up
+        # restarts the hold time. Only a real release makes a new press.
+        if self._release.read(self.stage_1 and not c.button):
+            self._new_press = True
+        if not self.stage_1:
+            self._new_press = False
+        held = self._hold.read(c.button)
+        if held and not self._held:
+            self._hold_reached = True
+        self._held = held
+        press_2 = self._hold_reached and self._new_press and window_open
         reset = self._reset.read(
             not c.arm_high and not c.button and c.throttle_us < t.reset_throttle_below_us
         )
@@ -230,33 +262,39 @@ class StopLogic:
             announce="motor_off" if self.stage_2 else ("landing" if self.stage_1 else ""),
             button_stuck=stuck,
         )
+        # The save delay runs from the first frame that shows a latch change, and each
+        # change starts it again (EdgeTX marks the model in the pass that shows it).
+        if (self.stage_1, self.stage_2) != self._shown:
+            self._shown = (self.stage_1, self.stage_2)
+            self._save_left_ms = t.latch_save_delay_ms
 
-        # 3. The tick: latches, the hold counter and the timers.
+        # 3. The tick: the latches and the timers. A hold that reached its time is used
+        #    up here, and the press with it, whether it gave stage 2 or not.
         if self._t_ms % t.tick_ms == 0:
-            before = (self.stage_1, self.stage_2)
             self._stage_1.tick(press, reset)
             self._stage_2.tick(press_2, reset)
-            self._hold_reached = c.button and self._held_ticks == t.hold_ms // t.tick_ms
-            self._held_ticks = self._held_ticks + 1 if c.button else 0
-            for timer in (self._window, self._reset, self._stuck):
+            if self._hold_reached:
+                self._hold_reached = False
+                self._new_press = False
+            for timer in (self._window, self._reset, self._stuck, self._hold, self._release):
                 timer.tick()
             if self._pulse_left:
                 self._pulse_left -= 1
-            if (self.stage_1, self.stage_2) != before:
-                self._save_left_ms = t.latch_save_delay_ms
 
-        # 4. Storage: the latches reach the card some time after they change.
+        # 4. Storage: the card gets what the frames showed, when the save delay is over.
         if self._save_left_ms is not None:
-            self._save_left_ms -= t.step_ms
             if self._save_left_ms <= 0:
-                self.saved = (self.stage_1, self.stage_2)
+                self.saved = self._shown
                 self._save_left_ms = None
+            else:
+                self._save_left_ms -= t.step_ms
         self._t_ms += t.step_ms
         return frame
 
     def switch_off(self) -> tuple[bool, bool]:
-        """A normal switch-off writes the latches at once. Returns what the card holds."""
-        self.saved = (self.stage_1, self.stage_2)
+        """A normal switch-off writes the latches at once, as the last frame showed them.
+        Returns what the card holds."""
+        self.saved = self._shown
         return self.saved
 
 
