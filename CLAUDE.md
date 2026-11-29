@@ -22,6 +22,13 @@ drone work, read these instead of the detection list:
    later decisions (`E1-D12`.., `B-`, `E2a4-`). A clause changes only in
    a PR that cites its decision ID.
 4. `v2/docs/TESTING_DOCTRINE.md`: still applies.
+5. `v2/docs/DRONE_BENCH_RUNBOOK.md`: the bench session with the real
+   hardware, propellers off.
+
+A bench session with the hardware (the FC over USB, the Cubie over SSH,
+the Pocket radio) starts from the bench runbook. Read its safety rules
+first. Every action that moves a motor, writes to the FC or flashes a
+device needs Samuel's yes in that moment.
 
 The drone fast tier runs from `v2/` with
 `uv run pytest tests/drone -m "not slow and not sitl"`. The SITL tier needs

@@ -552,6 +552,29 @@ python3 v2/deploy/fc/check_params.py lint
 python3 v2/deploy/fc/check_params.py meta --download
 ```
 
+To compare the FC with the file after step 7, without the ground station
+(contract finding B-F96):
+
+```bash
+cd v2
+uv run --no-project --with pymavlink==2.4.50 --with pyserial \
+  python deploy/fc/check_params.py fc --connect <device> \
+  --dump ../_local/bench/<date>/fc-params.param
+```
+
+- `<device>` is the FC's USB serial device, or a pymavlink string such as
+  `tcp:<host>:<port>`. Close the ground station's connection on that port
+  first.
+- The check only reads. It sends a ground-station heartbeat (system 255)
+  and the two parameter read requests. It never sends `PARAM_SET` or a
+  command. It is not fc_link, and it does not load the file: steps 4 to 6
+  stay the way to load it.
+- It prints each line that differs (file value, FC value), each line that
+  is not on the FC, and the firmware banner. It writes the whole table to
+  `--dump`. Exit 0: every line is equal. 1: a line differs. 3: a line is
+  not on the FC.
+- It ran against the pinned SITL only, never against a real FC.
+
 ## 7. Bench sequence
 
 The rule for the bench (contract B-D1): **propellers off, and no power to
