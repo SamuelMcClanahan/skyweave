@@ -28,6 +28,14 @@ Why the shape:
 - Exits are requests ([M10], [M11]): RTL / LAND go to the FC only while the
   newest snapshot says link up and GUIDED, and stop for the rest of that state
   once the pilot or an FC failsafe picked another mode.
+- The launch asks again ([M12], B-D11): the arm and takeoff request goes out
+  on entering ``LAUNCH`` and then again, at the [M10] period, while the T03
+  vehicle conditions still hold. So the pilot's arm switch can be the last
+  launch step. The mission never reads the FC's answer; it reads the armed
+  flag. The first armed snapshot ends the requests for that ``LAUNCH`` (a
+  disarm after it is final), and so does the end of
+  ``launch_arm_window_ms``. A recording made before B-D11 has no such key
+  and reads as 0: one request, the old rule ([R2], [R3]).
 - Link loss (T18) means the FC link only (B-D7). A lost Wi-Fi ground
   heartbeat causes no transition: the radio and the FC own that case (B-D6).
   The mission still takes each heartbeat as an input, because an HB can fire
@@ -227,7 +235,8 @@ class MissionConfig:
     takeoff_done_frac: float = 0.9
     publish_period_ms: int = 200  # 5 Hz on ticks, plus one packet per transition [P3]
     approve_settle_ms: int = 1_000  # [M8]
-    exit_retry_ms: int = 1_000  # [M10]
+    exit_retry_ms: int = 1_000  # [M10]; also the [M12] arm request period (B-D11)
+    launch_arm_window_ms: int = 15_000  # [M12], B-D11; 0: one request, on entering LAUNCH
     tone_states: tuple[MissionState, ...] = TONE_STATES
 
     def to_obj(self) -> dict[str, Any]:
@@ -238,12 +247,18 @@ class MissionConfig:
 
     @classmethod
     def from_obj(cls, obj: Any) -> MissionConfig:
-        """Inverse of :meth:`to_obj`. Every field is required; nothing is coerced."""
+        """Inverse of :meth:`to_obj`. Every field is required; nothing is coerced.
+        One exception ([R2], B-D11): a recording made before B-D11 has no
+        ``launch_arm_window_ms`` key and reads as 0, the rule that code had
+        (one arm request, on entering ``LAUNCH``)."""
         if not isinstance(obj, Mapping):
             raise ValueError("mission config must be a JSON object")
         kwargs: dict[str, Any] = {}
         for f in fields(cls):
             if f.name not in obj:
+                if f.name == "launch_arm_window_ms":
+                    kwargs[f.name] = 0  # before B-D11
+                    continue
                 raise ValueError(f"mission config is missing {f.name!r}")
             val = obj[f.name]
             if f.name == "tone_states":
@@ -345,6 +360,8 @@ class Mission:
         self._exit_kind: FcRequestKind | None = None  # [M10]
         self._exit_last_t: int | None = None
         self._exit_stopped = False
+        self._arm_last_t: int | None = None  # [M12], B-D11: the newest arm request
+        self._arm_done = True  # set on each LAUNCH entry; read only in LAUNCH
         self.transition_log: list[TransitionRecord] = []
 
     # -- read-only view -----------------------------------------------------
@@ -433,6 +450,7 @@ class Mission:
         self._run(_Input(kind=TICK, t=t_ms, first=first))
         self._clear_dead_engaged(engaged_died, t_ms)
         self._exit_step(t_ms, on_tick=True)
+        self._launch_step(t_ms)
 
     def on_guidance(self, ev: GuidanceEvent) -> None:
         """GDE input, stamped ``ev.t_ms``; the core feeds it right after the
@@ -585,9 +603,8 @@ class Mission:
             self._candidate_seen = None
         self._exit_kind = None
         if dst is S.LAUNCH:
-            search_alt = self._require_trial().search_alt
-            self._requests.append(FcRequest(kind=FcRequestKind.ARM_AND_TAKEOFF, value=search_alt))
-            self._emit(t, "fc_request:ARM_AND_TAKEOFF")  # [M12]
+            self._request_arm(t)  # [M12]: the first request, on entry
+            self._arm_done = self._cfg.launch_arm_window_ms <= 0  # 0: the rule before B-D11
         elif dst is S.RETURN:
             self._start_exit(FcRequestKind.MODE_RTL, t)
         elif dst is S.LAND and spec.tid == "T22":
@@ -626,6 +643,52 @@ class Mission:
         self._exit_last_t = t
         self._requests.append(FcRequest(kind=kind))
         self._emit(t, f"fc_request:{_EXIT_EVENT[kind]}")
+
+    # -- [M12] arm requests in LAUNCH (B-D11) -----------------------------------
+
+    def _request_arm(self, t: int) -> None:
+        search_alt = self._require_trial().search_alt
+        self._arm_last_t = t
+        self._requests.append(FcRequest(kind=FcRequestKind.ARM_AND_TAKEOFF, value=search_alt))
+        self._emit(t, "fc_request:ARM_AND_TAKEOFF")
+
+    def _launch_step(self, t: int) -> None:
+        """[M12], B-D11: on a tick that leaves the mission in ``LAUNCH``, ask
+        for arm and takeoff again while the T03 vehicle conditions hold, at
+        the [M10] period. The first armed snapshot ends the requests for this
+        ``LAUNCH``: a disarm after it (the pilot's stop, an FC check) is never
+        followed by a new arm. The end of ``launch_arm_window_ms`` ends them
+        too, so a vehicle left in ``LAUNCH`` cannot launch minutes later when
+        a pre-arm check clears by itself."""
+        if self._state is not S.LAUNCH or self._arm_done:
+            return
+        snap = self._link_snap()
+        if snap is None:
+            return  # link down: T18 took this tick; kept for the type checker
+        if snap.armed is True:
+            self._arm_done = True
+            return
+        if self._launch_t is None or t - self._launch_t > self._cfg.launch_arm_window_ms:
+            self._arm_done = True
+            self._emit(t, "launch_arm:expired")
+            return
+        if not self._launch_ready(snap):
+            return
+        if self._arm_last_t is not None and t - self._arm_last_t < self._cfg.exit_retry_ms:
+            return
+        self._request_arm(t)
+
+    @staticmethod
+    def _launch_ready(snap: VehicleSnapshot) -> bool:
+        """The T03 vehicle conditions (link up is the caller's): GUIDED,
+        on_ground, disarmed, attitude fresh. T03 enters ``LAUNCH`` on them and
+        [M12] repeats the arm request only on them."""
+        return (
+            snap.mode == GUIDED_MODE
+            and snap.on_ground
+            and snap.armed is False
+            and not snap.attitude_degraded
+        )
 
     # -- helpers --------------------------------------------------------------
 
@@ -707,14 +770,7 @@ class Mission:
 
     def _trig_t03(self, inp: _Input) -> _Firing | None:
         snap = self._link_snap()
-        if not (
-            snap is not None
-            and self._saw_non_guided
-            and snap.mode == GUIDED_MODE
-            and snap.on_ground
-            and snap.armed is False
-            and not snap.attitude_degraded
-        ):
+        if not (snap is not None and self._saw_non_guided and self._launch_ready(snap)):
             return None
         t = inp.t
 

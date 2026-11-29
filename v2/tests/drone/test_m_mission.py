@@ -81,6 +81,7 @@ DOC_PRECEDENCE = tuple(
 DOC_TONES = tuple(
     S(n) for n in _backticked(_doc_match(r"Tone table \(E1, \[F8\], \[M12\]\):(.*?)each have"))
 )
+DOC_LAUNCH_ARM_WINDOW_MS = int(_doc_match(r"\| `launch_arm_window_ms` \| (\d+) \(B-D11\) \|"))  # §9
 
 
 class DocRow(NamedTuple):
@@ -1681,6 +1682,275 @@ def test_m_effects_are_takeoff_on_launch_and_tones_on_tone_states() -> None:
         FcRequestKind.MODE_LAND,
         FcRequestKind.TONE,
     }
+
+
+# ---------------------------------------------------------------------------
+# (11a) Arm requests in LAUNCH ([M12], decision B-D11)
+# ---------------------------------------------------------------------------
+#
+# The pure mission never sees the FC's answer to a request ([M12]). A refused
+# arm is a vehicle that stays disarmed; an accepted arm is a later snapshot
+# with armed set. The R series has the same case through the core, with an FC
+# peer that refuses the arm frames (test_r_replay.py).
+
+ARM = FcRequestKind.ARM_AND_TAKEOFF
+ON_STAND: dict[str, Any] = {**GROUND, "mode": "GUIDED"}  # the T03 vehicle conditions
+CLIMBING: dict[str, Any] = {"armed": True, "landed_state": LandedState.TAKEOFF, "rel_alt_m": 2.0}
+
+
+def _asks(r: Run) -> list[int]:
+    return [t for t, _ in r.requested(ARM)]
+
+
+def _expired(r: Run) -> list[int]:
+    r.flush()
+    return [e.t for e in r.events() if e.name == "launch_arm:expired"]
+
+
+def test_m12_b_d11_refused_arm_is_asked_again_until_the_vehicle_arms() -> None:
+    """[M12], B-D11, §4.6: the request on entering LAUNCH, then one per
+    exit_retry_ms while the vehicle stays disarmed on the stand in GUIDED,
+    counted from the newest request (the [M10] counting: none 50 ms before the
+    period ends, one on the first tick at or after it). Each request carries
+    search_alt and logs fc_request:ARM_AND_TAKEOFF at its stamp. The fourth
+    request is accepted: the snapshot shows armed, the requests end, and the
+    takeoff runs on to T04. No transition happens while the mission waits."""
+    r = launched()
+    t0, retry = r.t, r.cfg.exit_retry_ms
+    assert _asks(r) == [t0]
+    for _ in range(retry // 50 - 1):
+        r.tick()
+    assert r.t == t0 + retry - 50 and _asks(r) == [t0]
+    r.tick()  # t0 + retry
+    r.tick(at=t0 + 2 * retry + 30)  # a late tick: the period counts from this request
+    r.tick(at=t0 + 3 * retry)  # only retry - 30 after the newest request
+    r.tick(at=t0 + 3 * retry + 30)
+    asks = [t0, t0 + retry, t0 + 2 * retry + 30, t0 + 3 * retry + 30]
+    assert _asks(r) == asks
+    assert r.state is S.LAUNCH and r.log[-1][1] == "T03"
+    r.tick(dt=250, **CLIMBING)  # the FC accepted the fourth request
+    for k in range(1, 4):
+        r.tick(at=asks[-1] + k * retry + 250)
+    assert r.state is S.LAUNCH and _asks(r) == asks
+    r.tick(**FLYING)
+    assert r.log[-1][1] == "T04"
+    assert r.requested(ARM) == [(t, 10.0) for t in asks]
+    assert _expired(r) == []
+    assert [e.t for e in r.events() if e.name == "fc_request:ARM_AND_TAKEOFF"] == asks
+
+
+def test_m12_b_d11_no_second_request_when_the_first_arm_is_accepted() -> None:
+    """[M12], B-D11: the vehicle shows armed inside the first retry period, so
+    the mission requests arm and takeoff one time, however long the climb to
+    T04 takes (here past launch_arm_window_ms). It logs no launch_arm:expired:
+    an armed vehicle ended the requests, not the window."""
+    r = launched()
+    t0, retry, window = r.t, r.cfg.exit_retry_ms, r.cfg.launch_arm_window_ms
+    r.tick(at=t0 + retry - 50, **CLIMBING)
+    for k in range(1, window // retry + 3):
+        r.tick(at=t0 + k * retry)
+    assert r.state is S.LAUNCH and _asks(r) == [t0]
+    r.tick(**FLYING)
+    assert r.log[-1][1] == "T04" and _asks(r) == [t0]
+    assert _expired(r) == []
+
+
+def test_m12_b_d11_a_disarm_after_an_arm_is_final_for_that_launch() -> None:
+    """[M12], B-D11 hazard guard (finding B-F61): once a snapshot in LAUNCH
+    showed the vehicle armed, a later disarm (the pilot's stop, an FC check)
+    is never followed by a new arm request, although the T03 vehicle
+    conditions hold again inside the window. Discrimination: the first test
+    above asks again on the same conditions when the vehicle never armed."""
+    r = launched()
+    t0, retry = r.t, r.cfg.exit_retry_ms
+    r.tick(dt=250, armed=True)
+    r.tick(dt=250, armed=False)
+    for k in range(1, 5):
+        r.tick(at=t0 + k * retry + 500)
+    assert r.vehicle == ON_STAND and r.state is S.LAUNCH
+    assert _asks(r) == [t0]
+    assert _expired(r) == []
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        {"attitude_degraded": True},
+        {"landed_state": LandedState.UNDEFINED},
+        {"mode": None},
+        {"armed": None},
+    ],
+    ids=["attitude_degraded", "not_on_ground", "mode_unknown", "armed_unknown"],
+)
+def test_m12_b_d11_arm_is_requested_again_only_on_the_t03_vehicle_conditions(
+    blocker: dict[str, Any],
+) -> None:
+    """[M12], T03, B-D11: a repeated request needs what T03 needed: mode
+    GUIDED, on_ground, disarmed (known), attitude fresh. While one of them
+    fails the mission stays in LAUNCH and requests nothing; when it holds
+    again the request goes out at once (the period is long past)."""
+    r = launched()
+    t0, retry = r.t, r.cfg.exit_retry_ms
+    r.tick(at=t0 + retry, **blocker)
+    r.tick(at=t0 + 2 * retry)
+    assert r.state is S.LAUNCH and _asks(r) == [t0]
+    r.tick(**{k: ON_STAND[k] for k in blocker})
+    assert r.state is S.LAUNCH and _asks(r) == [t0, r.t]
+
+
+def test_m12_b_d11_launch_arm_window_default_is_the_contract_value() -> None:
+    """§9, B-D11: the default window is the contract's number, and the window
+    is a whole number of retry periods (the boundary test below relies on it)."""
+    cfg = MissionConfig()
+    assert cfg.launch_arm_window_ms == DOC_LAUNCH_ARM_WINDOW_MS
+    assert cfg.launch_arm_window_ms > 0 and cfg.launch_arm_window_ms % cfg.exit_retry_ms == 0
+
+
+@pytest.mark.parametrize(("past_ms", "asked"), [(0, True), (1, False)], ids=["at", "past"])
+def test_m12_b_d11_launch_arm_window_boundary(past_ms: int, asked: bool) -> None:
+    """[M12], §4.6, B-D11 hazard guard (finding B-F61): requests go out up to
+    launch_arm_window_ms after the T03 stamp, that stamp included. A tick
+    exactly at the window still requests; a tick 1 ms past it does not,
+    although a full retry period has passed. The first tick past the window
+    logs launch_arm:expired one time. After it the mission stays in LAUNCH
+    with no transition and requests nothing, with the vehicle still on the
+    T03 conditions."""
+    r = launched()
+    t0, retry, window = r.t, r.cfg.exit_retry_ms, r.cfg.launch_arm_window_ms
+    n = window // retry
+    for k in range(1, n):
+        r.tick(at=t0 + k * retry)
+    before = [t0 + k * retry for k in range(n)]
+    assert _asks(r) == before
+    r.tick(at=t0 + window + past_ms)
+    assert _asks(r) == before + ([t0 + window] if asked else [])
+    first_past = r.t if not asked else t0 + window + retry
+    for k in range(1, 6):
+        r.tick(at=t0 + window + k * retry)
+    assert r.vehicle == ON_STAND
+    assert r.state is S.LAUNCH and r.log[-1][1] == "T03"
+    assert _asks(r) == before + ([t0 + window] if asked else [])
+    assert _expired(r) == [first_past]
+
+
+def test_m12_b_d11_the_flight_time_budget_still_ends_a_stuck_launch() -> None:
+    """[M12], T17, E1-F11, B-D11: LAUNCH has no own timeout, before and after
+    B-D11. A vehicle that never arms is asked until the window ends, stays in
+    LAUNCH, and leaves it by the flight-time budget (cap 20 s, strict) into
+    RETURN and, on the ground, LAND. Nothing requests an arm after that."""
+    r = launched(flight_time_cap_s=20.0)
+    t0, retry, window = r.t, r.cfg.exit_retry_ms, r.cfg.launch_arm_window_ms
+    assert window < 20_000
+    for k in range(1, 21):
+        r.tick(at=t0 + k * retry)
+    assert r.state is S.LAUNCH and r.log[-1][1] == "T03"
+    asks = [t0 + k * retry for k in range(window // retry + 1)]
+    assert _asks(r) == asks
+    r.tick(at=t0 + 20_001)
+    assert r.log[-1][:2] == (r.t, "T17") and "budget:flight_time" in r.names()
+    r.tick()
+    assert r.log[-1][1] == "T23" and r.state is S.LAND
+    for _ in range(3):
+        r.tick(dt=retry)
+    assert _asks(r) == asks
+    assert _expired(r) == [t0 + window + retry]
+
+
+def _leave_by_abort(r: Run) -> None:
+    assert r.cmd("abort") is ACC  # T19
+    r.tick()  # T22: on the ground
+
+
+def _leave_by_mode_switch(r: Run) -> None:
+    r.tick(mode="LOITER")  # T20: the pilot's hard abort
+    r.tick(mode="GUIDED")  # T22
+
+
+def _leave_by_link_loss(r: Run) -> None:
+    r.tick(fc_link_up=False)  # T18
+    r.tick(fc_link_up=True)  # T23: on the ground
+
+
+def _leave_by_budget(r: Run) -> None:
+    trial = r.m.trial
+    assert trial is not None
+    t03 = next(row[0] for row in r.log if row[1] == "T03")
+    r.tick(at=t03 + round(trial.flight_time_cap_s * 1000.0) + 1)  # T17
+    r.tick()  # T23: on the ground
+
+
+@pytest.mark.parametrize(
+    ("leave", "row"),
+    [
+        (_leave_by_abort, "T19"),
+        (_leave_by_mode_switch, "T20"),
+        (_leave_by_link_loss, "T18"),
+        (_leave_by_budget, "T17"),
+    ],
+    ids=["T19_abort", "T20_mode_switch", "T18_link_loss", "T17_budget"],
+)
+def test_m12_b_d11_leaving_launch_ends_the_arm_requests(
+    leave: Callable[[Run], None], row: str
+) -> None:
+    """[M12], T17-T20, B-D11: every exit of LAUNCH ends the requests, inside
+    the window too. Each case leaves LAUNCH after the second request (the cap
+    is 2 s for all, so the budget case can), and comes to LAND with the
+    vehicle back on the T03 conditions. Ticks through the rest of the window
+    and past it request no arm and log no launch_arm:expired. A new trial
+    (T24, then the switch into GUIDED again) starts the requests afresh."""
+    r = launched(flight_time_cap_s=2.0)
+    t0, retry, window = r.t, r.cfg.exit_retry_ms, r.cfg.launch_arm_window_ms
+    r.tick(at=t0 + retry)
+    assert _asks(r) == [t0, t0 + retry]
+    leave(r)
+    assert row in [entry[1] for entry in r.log] and r.state is S.LAND
+    assert r.vehicle == ON_STAND
+    for k in range(2, window // retry + 3):
+        r.tick(at=t0 + k * retry + 500)
+    assert r.state is S.LAND and _asks(r) == [t0, t0 + retry]
+    assert _expired(r) == []
+    assert r.cmd("prime") is ACC  # T24
+    r.tick(mode="STABILIZE")
+    r.tick(mode="GUIDED")
+    t1 = r.t
+    assert r.log[-1][:2] == (t1, "T03")
+    r.tick(at=t1 + retry)
+    assert _asks(r) == [t0, t0 + retry, t1, t1 + retry]
+
+
+def test_m12_b_d11_window_zero_is_the_rule_before_b_d11() -> None:
+    """[M12], [R2], B-D11: with launch_arm_window_ms = 0 (what a recording
+    made before B-D11 reads as) the mission requests arm and takeoff one
+    time, on entering LAUNCH, and logs no launch_arm:expired, however long
+    the vehicle stays disarmed. A period of 0 changes nothing: the T03 tick
+    itself asks one time too."""
+    for retry in (MissionConfig().exit_retry_ms, 0):
+        r = Run(MissionConfig(launch_arm_window_ms=0, exit_retry_ms=retry))
+        r.tick()
+        assert r.cmd("prime") is ACC
+        r.tick()
+        r.tick(mode="GUIDED")
+        t0 = r.t
+        assert r.log[-1][:2] == (t0, "T03")
+        for k in range(1, 31):
+            r.tick(at=t0 + k * 1_000)
+        assert r.state is S.LAUNCH and r.vehicle == ON_STAND
+        assert _asks(r) == [t0]
+        assert _expired(r) == []
+
+
+def test_m12_b_d11_config_key_is_always_written_and_reads_as_zero_when_absent() -> None:
+    """[R2], B-D11 (finding B-F62; the precedent is E2a5-F6): meta.config
+    always carries launch_arm_window_ms. A mission object without it (a
+    recording made before B-D11) reads as 0, the old rule, and every other
+    field keeps its value. The key takes no bool and no float."""
+    obj = json.loads(canonical_json(MissionConfig().to_obj()))
+    assert obj["launch_arm_window_ms"] == MissionConfig().launch_arm_window_ms
+    old = {k: v for k, v in obj.items() if k != "launch_arm_window_ms"}
+    assert MissionConfig.from_obj(old) == MissionConfig(launch_arm_window_ms=0)
+    for bad in (True, 15000.0):
+        with pytest.raises(ValueError):
+            MissionConfig.from_obj({**obj, "launch_arm_window_ms": bad})
 
 
 # ---------------------------------------------------------------------------
