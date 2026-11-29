@@ -127,6 +127,10 @@ FENCE_ACTION,1
 FENCE_RADIUS,80
 FENCE_ALT_MAX,50
 FENCE_MARGIN,2
+# FENCE_OPTIONS 0: after a fence action the mode stays free. With bit 0 the
+# FC refuses LAND from the stage 1 switch until the breach is cleared
+# (contract B-D12, B-F86).
+FENCE_OPTIONS,0
 
 # --- 8. RTL and LAND ---
 RTL_ALT_M,15
