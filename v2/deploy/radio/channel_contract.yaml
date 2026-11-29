@@ -1,0 +1,83 @@
+# SkyWeave radio channel contract (decision B-D13, DRONE_CONTRACTS_D0.md section 11.4).
+# Any transmitter that flies this vehicle must send these channels with these
+# values and these times. The FC side is v2/deploy/fc/skyweave_cone_x.param.
+# The companion side is skyweave2.drone.vehicle_state.LinkConfig.
+# Every value is Provisional. Nothing is Measured. README.md explains each line.
+# tests/drone/test_f_radio_estop.py ties this file to the FC file, to the
+# companion, to the reference model and to the Pocket model file.
+
+version: 1
+decision: B-D13
+
+# Values are pulse widths in microseconds, as the FC shows them (RC_CHANNELS).
+values_us:
+  low: 1000
+  centre: 1500
+  high: 2000
+
+# A value at the FC may differ from the nominal value by this much. EdgeTX
+# sends 988 and 2012 for -100 % and +100 %. ExpressLRS sends 1000 and 2000 for
+# a switch channel. The centre is narrow: ArduCopter reads GUIDED only from
+# 1491 to 1620, and ExpressLRS "Wide" sends 1507 for a centred switch.
+tolerance_us:
+  low: 30
+  centre: 8
+  high: 30
+
+# What the FC and the receiver do with a value (README section 2).
+thresholds_us:
+  fc_switch_low_below: 1200     # ArduCopter: an option channel is low below this
+  fc_switch_high_above: 1800    # ArduCopter: an option channel is high above this
+  elrs_arm_bit_above: 1500      # ExpressLRS carries channel 5 as one bit
+
+channels:
+  1: {role: roll, source: stick}
+  2: {role: pitch, source: stick}
+  3: {role: throttle, source: stick}
+  4: {role: yaw, source: stick}
+  5:
+    role: arm_and_stage_2
+    fc_param: RC5_OPTION
+    fc_value: 165               # Arm / Emergency Motor Stop
+    states: {low: motors_stopped, high: armed_or_may_arm}
+    rule: "high only when the arm switch is high and stage 2 is not latched"
+  6:
+    role: flight_mode
+    fc_param: FLTMODE_CH
+    fc_value: 6
+    # ArduCopter flight mode numbers: 2 ALT_HOLD, 4 GUIDED, 6 RTL.
+    states: {low: 2, centre: 4, high: 6}
+    rule: "the mode switch alone; the stop logic never moves this channel"
+  7:
+    role: stage_1_land
+    fc_param: RC7_OPTION
+    fc_value: 18                # LAND mode
+    states: {low: no_request, high: land}
+    rule: "high while the stop button is down or stage 1 is latched"
+  8:
+    role: approve
+    fc_param: RC8_OPTION
+    fc_value: 0                 # no FC function; the companion reads it
+    states: {low: rest, high: approve}
+    companion: {field_channel: approve_channel, field_threshold: approve_pwm_high}
+
+# The two-stage stop. One momentary button. Press 1 is stage 1. Press 2 is stage 2.
+stop_logic:
+  step_s: 0.01                  # the reference model reads its inputs at this period
+  tick_s: 0.1                   # the latches and timers act at this period
+  press_pulse_s: 0.3            # a press of any length is held for the latch this long
+  press_min_s: 0.02             # the shortest press that must latch stage 1
+  stage_1_latency_max_s: 0.15   # press to a latched stage 1 at the transmitter output
+  stage_2_lockout_s: 2.0        # no stage 2 from the button before stage 1 is this old
+  stage_2_release_min_s: 0.3    # the button must be up this long, with no break, before press 2
+  stage_2_hold_s: 0.5           # press 2 must be down this long, with no break
+  stage_2_latency_max_s: 0.75   # start of a valid press 2 to channel 5 low
+  reset_hold_s: 6.0             # arm switch low, throttle low, button up: for this long
+  reset_throttle_below_us: 1040   # -90 % of the stick
+  latch_save_delay_s: 5.0       # a latch survives a transmitter restart this long after it changed
+  button_stuck_warn_s: 5.0      # the transmitter warns when the button is down this long
+
+# The reset time must be above the time the FC needs to disarm after a motor
+# stop: half of DISARM_DELAY in the FC file (B-D10). Then no latch clears while
+# the FC can still start the motors again.
+reset_margin_over_fc_disarm_s: 0.5

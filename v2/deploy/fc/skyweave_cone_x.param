@@ -48,15 +48,25 @@ FLTMODE3,2
 FLTMODE4,4
 FLTMODE5,6
 FLTMODE6,6
-# Channel 5 = the ExpressLRS arm channel: no function in the FC.
+# The emergency stop has two stages (contract B-D12).
+# Channel 7 = stage 1: LAND mode. High makes the vehicle land where it is,
+# from any mode. Back to low gives the mode of the mode switch again.
+# Channel 5 = stage 2, and the arm switch (the ExpressLRS arm channel): Arm /
+# Emergency Motor Stop (contract B-D10). Low stops the motors in any mode,
+# in the air too, and the vehicle falls. The FC then disarms by itself after
+# half of DISARM_DELAY (5 s). High arms in a pilot mode.
 # Channel 6 = mode switch: no other function.
-# Channel 7 = guarded momentary switch: Motor Emergency Stop.
+# No channel may be Motor Emergency Stop (31): 31 and 165 share one stop
+# flag in the FC.
 # Channel 8 = approve switch: a plain channel, read by the companion.
-RC5_OPTION,0
+RC5_OPTION,165
 RC6_OPTION,0
-RC7_OPTION,31
+RC7_OPTION,18
 RC8_OPTION,0
 ARMING_RUDDER,2
+DISARM_DELAY,10
+# PILOT_THR_BHV 0: a high throttle stick does not cancel a landing (bit 1).
+PILOT_THR_BHV,0
 
 # --- 4. ESC and motors: AM32, DShot300, no bidirectional DShot ---
 MOT_PWM_TYPE,5
@@ -98,12 +108,14 @@ RC_FS_TIMEOUT,1.0
 # Companion loss (contract B-D5): the FC ground-station failsafe watches the
 # HEARTBEAT of MAVLink system 1. That is the companion (system 1, component
 # 191). No heartbeat for 3 s gives RTL. A ground station (system 255) does
-# not count. FS_OPTIONS 16 = bit 4 only: no mode change in a pilot mode.
+# not count. FS_OPTIONS 24 = bits 3 and 4. Bit 4: no mode change in a pilot
+# mode. Bit 3 (contract B-D12): a vehicle that is landing continues to land
+# when a radio, companion-loss or battery failsafe starts.
 FS_GCS_ENABLE,1
 FS_GCS_TIMEOUT,3
 MAV_GCS_SYSID,1
 MAV_GCS_SYSID_HI,0
-FS_OPTIONS,16
+FS_OPTIONS,24
 FS_EKF_ACTION,1
 FS_EKF_THRESH,0.8
 FS_CRASH_CHECK,1
@@ -115,6 +127,10 @@ FENCE_ACTION,1
 FENCE_RADIUS,80
 FENCE_ALT_MAX,50
 FENCE_MARGIN,2
+# FENCE_OPTIONS 0: after a fence action the mode stays free. With bit 0 the
+# FC refuses LAND from the stage 1 switch until the breach is cleared
+# (contract B-D12, B-F86).
+FENCE_OPTIONS,0
 
 # --- 8. RTL and LAND ---
 RTL_ALT_M,15

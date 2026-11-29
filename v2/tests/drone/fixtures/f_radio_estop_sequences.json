@@ -1,0 +1,1364 @@
+{
+ "columns": [
+  "t_ms",
+  "ch5_us",
+  "ch6_us",
+  "ch7_us"
+ ],
+ "contract_sha256": "6df93b371946bb07575f2c2f536ed812dcc8643a77e54a9b497c2ff103923238",
+ "null_means": "the transmitter sends nothing",
+ "sequences": [
+  {
+   "end_ms": 5000,
+   "events": [],
+   "name": "flight_no_press",
+   "purpose": "Control: nothing is pressed.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 9000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "stage_1_press",
+   "purpose": "Press 1: channel 7 goes high and stays high.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 6000,
+   "events": [
+    [
+     2010,
+     {
+      "button": true
+     }
+    ],
+    [
+     2040,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "stage_1_short_tap",
+   "purpose": "A 30 ms tap between two ticks still latches stage 1.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2010,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 9000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2100,
+     {
+      "button": false
+     }
+    ],
+    [
+     2300,
+     {
+      "button": true
+     }
+    ],
+    [
+     2400,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "double_tap",
+   "purpose": "A panic double tap gives stage 1 only.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 9000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2100,
+     {
+      "button": false
+     }
+    ],
+    [
+     2400,
+     {
+      "button": true
+     }
+    ],
+    [
+     3600,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "tap_then_early_hold",
+   "purpose": "A second press, held, that ends inside the lockout: stage 1 only.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     8000,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "first_press_held",
+   "purpose": "The first press is held for 6 s (a stuck button or a tight grip): stage 1 only.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 14000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2100,
+     {
+      "button": false
+     }
+    ],
+    [
+     3000,
+     {
+      "button": true
+     }
+    ],
+    [
+     6000,
+     {
+      "button": false
+     }
+    ],
+    [
+     8000,
+     {
+      "button": true
+     }
+    ],
+    [
+     9000,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "second_press_across_lockout",
+   "purpose": "A second press reaches the hold time inside the lockout and stays down past it: no stage 2. A third press gives stage 2.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     8610,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "stage_1_then_stage_2",
+   "purpose": "Press 1, then press 2 held for 1 s after the lockout: channel 5 goes low and stays low.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 10000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     6300,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "second_press_too_short",
+   "purpose": "Press 2 is held for 0.3 s: no stage 2.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 8000,
+   "events": [
+    [
+     2000,
+     {
+      "arm_high": false
+     }
+    ]
+   ],
+   "name": "arm_switch_stop",
+   "purpose": "The arm switch alone: channel 5 goes low at once. No latch.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     1000,
+     1500,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 9000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     4000,
+     {
+      "arm_high": false
+     }
+    ]
+   ],
+   "name": "stage_1_then_arm_switch",
+   "purpose": "Stage 1, then the arm switch: channel 5 low at once.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     4000,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 16000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ],
+    [
+     8500,
+     {
+      "throttle_us": 1000
+     }
+    ],
+    [
+     9000,
+     {
+      "arm_high": false
+     }
+    ],
+    [
+     11000,
+     {
+      "arm_high": true
+     }
+    ]
+   ],
+   "name": "stage_2_arm_switch_cycled",
+   "purpose": "Stage 2 is latched. With the throttle low the arm switch goes low for 2 s and high again: channel 5 stays low.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 24000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ],
+    [
+     9000,
+     {
+      "arm_high": false
+     }
+    ],
+    [
+     9500,
+     {
+      "throttle_us": 1000
+     }
+    ],
+    [
+     20000,
+     {
+      "arm_high": true
+     }
+    ]
+   ],
+   "name": "reset_on_the_ground",
+   "purpose": "Stage 2 is latched. Arm switch low and throttle low for the reset time: both latches clear. Then the arm switch arms again.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ],
+    [
+     15510,
+     1000,
+     1500,
+     1000
+    ],
+    [
+     20000,
+     2000,
+     1500,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 20000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     5000,
+     {
+      "arm_high": false
+     }
+    ]
+   ],
+   "name": "reset_blocked_by_throttle",
+   "purpose": "As above, but the throttle stick stays at centre: no reset.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     5000,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 20000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     3000,
+     {
+      "arm_high": false,
+      "throttle_us": 1000
+     }
+    ]
+   ],
+   "name": "reset_blocked_by_button",
+   "purpose": "Arm switch low and throttle low, but the button is down: no reset, and no stage 2.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     3000,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 14000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "ground_button_test",
+   "purpose": "On the ground with the arm switch low: a press latches stage 1, and it clears by itself after the reset time.",
+   "series": [
+    [
+     0,
+     1000,
+     1000,
+     1000
+    ],
+    [
+     2000,
+     1000,
+     1000,
+     2000
+    ],
+    [
+     8210,
+     1000,
+     1000,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": false,
+    "button": false,
+    "mode": "low",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 4000,
+   "events": [],
+   "name": "power_on_arm_low",
+   "purpose": "Normal power-on: idle, channel 5 low.",
+   "series": [
+    [
+     0,
+     1000,
+     1000,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": false,
+    "button": false,
+    "mode": "low",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 4000,
+   "events": [],
+   "name": "power_on_arm_high",
+   "purpose": "Power-on with the arm switch high: channel 5 is high from the first frame. The transmitter cannot know that it is not in flight.",
+   "series": [
+    [
+     0,
+     2000,
+     1000,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "low",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [],
+   "name": "power_on_button_stuck",
+   "purpose": "Power-on with the button down: stage 1 at once, no reset and no stage 2 while it stays down.",
+   "series": [
+    [
+     0,
+     1000,
+     1000,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": false,
+    "button": true,
+    "mode": "low",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [
+    [
+     1000,
+     {
+      "arm_high": true
+     }
+    ],
+    [
+     2000,
+     {
+      "arm_high": false
+     }
+    ]
+   ],
+   "name": "power_on_latches_saved",
+   "purpose": "Power-on with both latches on the card: channel 7 high and channel 5 low until the reset time has passed.",
+   "series": [
+    [
+     0,
+     1000,
+     1000,
+     2000
+    ],
+    [
+     8010,
+     1000,
+     1000,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": false,
+    "button": false,
+    "mode": "low",
+    "saved_stage_1": true,
+    "saved_stage_2": true,
+    "throttle_us": 1000
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [
+    [
+     3000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     7000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_restart_idle",
+   "purpose": "The transmitter restarts in a flight with no stop: it comes back idle with channel 5 high.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     3000,
+     null,
+     null,
+     null
+    ],
+    [
+     7000,
+     2000,
+     1500,
+     1000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 20000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     10000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     14000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_restart_stage_1_kept",
+   "purpose": "The transmitter restarts 8 s after press 1: the latch was saved, and channel 7 is high again when it comes back.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     10000,
+     null,
+     null,
+     null
+    ],
+    [
+     14000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 20000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     4000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     8000,
+     {
+      "power": "on"
+     }
+    ],
+    [
+     12000,
+     {
+      "button": true
+     }
+    ],
+    [
+     13000,
+     {
+      "button": false
+     }
+    ]
+   ],
+   "name": "tx_restart_stage_1_lost",
+   "purpose": "The transmitter restarts 2 s after press 1: the latch was not saved yet. Channel 7 comes back LOW. A new press gives stage 1 again, not stage 2.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     4000,
+     null,
+     null,
+     null
+    ],
+    [
+     8000,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     12000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 24000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     6000,
+     {
+      "button": true
+     }
+    ],
+    [
+     7000,
+     {
+      "button": false
+     }
+    ],
+    [
+     15000,
+     {
+      "power": "lost"
+     }
+    ],
+    [
+     19000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_restart_stage_2_kept",
+   "purpose": "The transmitter restarts 8 s after stage 2: channel 5 is low again when it comes back.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     6610,
+     1000,
+     1500,
+     2000
+    ],
+    [
+     15000,
+     null,
+     null,
+     null
+    ],
+    [
+     19000,
+     1000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 14000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     3200,
+     {
+      "power": "off"
+     }
+    ],
+    [
+     8000,
+     {
+      "power": "on"
+     }
+    ]
+   ],
+   "name": "tx_off_and_on_stage_1",
+   "purpose": "The pilot switches the transmitter off 1 s after press 1 and on again: a normal switch-off saves the latch.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     3200,
+     null,
+     null,
+     null
+    ],
+    [
+     8000,
+     2000,
+     1500,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  },
+  {
+   "end_ms": 12000,
+   "events": [
+    [
+     2000,
+     {
+      "button": true
+     }
+    ],
+    [
+     2200,
+     {
+      "button": false
+     }
+    ],
+    [
+     5000,
+     {
+      "mode": "low"
+     }
+    ],
+    [
+     8000,
+     {
+      "mode": "high"
+     }
+    ]
+   ],
+   "name": "mode_switch_moved_in_stage_1",
+   "purpose": "Stage 1, then the pilot moves the mode switch: channel 6 follows the switch and channel 7 stays high.",
+   "series": [
+    [
+     0,
+     2000,
+     1500,
+     1000
+    ],
+    [
+     2000,
+     2000,
+     1500,
+     2000
+    ],
+    [
+     5000,
+     2000,
+     1000,
+     2000
+    ],
+    [
+     8000,
+     2000,
+     2000,
+     2000
+    ]
+   ],
+   "start": {
+    "arm_high": true,
+    "button": false,
+    "mode": "centre",
+    "saved_stage_1": false,
+    "saved_stage_2": false,
+    "throttle_us": 1500
+   }
+  }
+ ],
+ "what": "Channel series that the transmitter is designed to send (B-D13). Written by v2/deploy/radio/estop_reference.py, our model of the logic. Not recorded from a radio. Nothing is Measured."
+}

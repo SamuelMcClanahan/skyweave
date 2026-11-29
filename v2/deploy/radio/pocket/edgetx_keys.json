@@ -1,0 +1,1462 @@
+{
+ "enums": {
+  "enum_AntennaModes": [
+   "MODE_INTERNAL",
+   "MODE_ASK",
+   "MODE_PER_MODEL",
+   "MODE_EXTERNAL"
+  ],
+  "enum_FailsafeModes": [
+   "NOT_SET",
+   "HOLD",
+   "CUSTOM",
+   "NOPULSES",
+   "RECEIVER"
+  ],
+  "enum_Functions": [
+   "OVERRIDE_CHANNEL",
+   "TRAINER",
+   "INSTANT_TRIM",
+   "RESET",
+   "SET_TIMER",
+   "ADJUST_GVAR",
+   "VOLUME",
+   "SET_FAILSAFE",
+   "RANGECHECK",
+   "BIND",
+   "PLAY_SOUND",
+   "PLAY_TRACK",
+   "PLAY_VALUE",
+   "PLAY_SCRIPT",
+   "BACKGND_MUSIC",
+   "BACKGND_MUSIC_PAUSE",
+   "VARIO",
+   "HAPTIC",
+   "LOGS",
+   "BACKLIGHT",
+   "SCREENSHOT",
+   "RACING_MODE",
+   "SET_SCREEN",
+   "DISABLE_AUDIO_AMP",
+   "RGB_LED",
+   "TEST"
+  ],
+  "enum_LogicalSwitchesFunctions": [
+   "FUNC_NONE",
+   "FUNC_VEQUAL",
+   "FUNC_VALMOSTEQUAL",
+   "FUNC_VPOS",
+   "FUNC_VNEG",
+   "FUNC_APOS",
+   "FUNC_ANEG",
+   "FUNC_AND",
+   "FUNC_OR",
+   "FUNC_XOR",
+   "FUNC_EDGE",
+   "FUNC_EQUAL",
+   "FUNC_GREATER",
+   "FUNC_LESS",
+   "FUNC_DIFFEGREATER",
+   "FUNC_ADIFFEGREATER",
+   "FUNC_TIMER",
+   "FUNC_STICKY"
+  ],
+  "enum_MixSources": [
+   "NONE",
+   "MIN",
+   "MAX",
+   "TX_VOLTAGE",
+   "TX_TIME",
+   "TX_GPS"
+  ],
+  "enum_MixerMultiplex": [
+   "ADD",
+   "MUL",
+   "REPL"
+  ],
+  "enum_ModelOverridableEnable": [
+   "GLOBAL",
+   "OFF",
+   "ON"
+  ],
+  "enum_ModuleType": [
+   "TYPE_NONE",
+   "TYPE_PPM",
+   "TYPE_XJT_PXX1",
+   "TYPE_ISRM_PXX2",
+   "TYPE_DSM2",
+   "TYPE_CROSSFIRE",
+   "TYPE_MULTIMODULE",
+   "TYPE_R9M_PXX1",
+   "TYPE_R9M_PXX2",
+   "TYPE_R9M_LITE_PXX1",
+   "TYPE_R9M_LITE_PXX2",
+   "TYPE_GHOST",
+   "TYPE_R9M_LITE_PRO_PXX2",
+   "TYPE_SBUS",
+   "TYPE_XJT_LITE_PXX2",
+   "TYPE_FLYSKY_AFHDS2A",
+   "TYPE_FLYSKY_AFHDS3",
+   "TYPE_LEMON_DSMP"
+  ],
+  "enum_PotsWarnMode": [
+   "WARN_OFF",
+   "WARN_MANUAL",
+   "WARN_AUTO"
+  ],
+  "enum_SwashType": [
+   "TYPE_NONE",
+   "TYPE_120",
+   "TYPE_120X",
+   "TYPE_140",
+   "TYPE_90"
+  ],
+  "enum_SwitchSources": [
+   "NONE",
+   "ON",
+   "ONE",
+   "TELEMETRY_STREAMING",
+   "RADIO_ACTIVITY",
+   "TRAINER_CONNECTED",
+   "OFF"
+  ],
+  "enum_SwitchWarnPos": [
+   "none",
+   "up",
+   "mid",
+   "down"
+  ],
+  "enum_TelemetrySensorFormula": [
+   "FORMULA_ADD",
+   "FORMULA_AVERAGE",
+   "FORMULA_MIN",
+   "FORMULA_MAX",
+   "FORMULA_MULTIPLY",
+   "FORMULA_TOTALIZE",
+   "FORMULA_CELL",
+   "FORMULA_CONSUMPTION",
+   "FORMULA_DIST"
+  ],
+  "enum_TelemetrySensorType": [
+   "TYPE_CUSTOM",
+   "TYPE_CALCULATED"
+  ],
+  "enum_TimerModes": [
+   "OFF",
+   "ON",
+   "START",
+   "THR",
+   "THR_REL",
+   "THR_START"
+  ],
+  "enum_USBJoystickCh": [
+   "CH_NONE",
+   "CH_BUTTON",
+   "CH_AXIS",
+   "CH_SIM"
+  ],
+  "enum_USBJoystickIfMode": [
+   "JOYSTICK",
+   "GAMEPAD",
+   "MULTIAXIS"
+  ]
+ },
+ "play_sound_names": [
+  "Bp1",
+  "Bp2",
+  "Bp3",
+  "Wrn1",
+  "Wrn2",
+  "Chee",
+  "Rata",
+  "Tick",
+  "Sirn",
+  "Ring",
+  "SciF",
+  "Robt",
+  "Chrp",
+  "Tada",
+  "Crck",
+  "Alrm"
+ ],
+ "root": "struct_ModelData",
+ "source": {
+  "commit": "0ebe2e98b2085e2251ad6773b26c8a7ab8dd3e99",
+  "repository": "EdgeTX/edgetx",
+  "sha256": {
+   "yaml_datastructs_128x64.cpp": "42f4772351e14692510bc4bba40cb60d5a3d3b6a76bb118b071ce389da8abf89",
+   "yaml_datastructs_funcs.cpp": "4ae82f3f9402983370c430246032d0e9d18ea0d5366e7b48b73990654296c9f3"
+  },
+  "tag": "v2.12.5"
+ },
+ "structs": {
+  "struct_CurveHeader": {
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "points": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "smooth": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "type": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_CurveRef": {
+   "type": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "value": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_CustomFunctionData": {
+   "def": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "func": {
+    "kind": "ENUM",
+    "ref": "enum_Functions"
+   },
+   "swtch": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_ExpoData": {
+   "carryTrim": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "chn": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "curve": {
+    "kind": "STRUCT",
+    "ref": "struct_CurveRef"
+   },
+   "flightModes": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "mode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "offset": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "scale": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "srcRaw": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "swtch": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "trimSource": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "weight": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_FlightModeData": {
+   "fadeIn": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "fadeOut": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "gvars": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_16"
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "swtch": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "trim": {
+    "kind": "ARRAY",
+    "ref": "struct_trim_t"
+   }
+  },
+  "struct_FrSkyBarData": {
+   "barMax": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "barMin": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "source": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_FrSkyLineData": {
+   "sources": {
+    "kind": "ARRAY",
+    "ref": "struct_LineDataSource"
+   }
+  },
+  "struct_GVarData": {
+   "max": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "min": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "popup": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "prec": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "unit": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_LimitData": {
+   "curve": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "max": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "min": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "offset": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "ppmCenter": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "revert": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "symetrical": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_LineDataSource": {
+   "val": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_LogicalSwitchData": {
+   "andsw": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "def": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "delay": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "duration": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "func": {
+    "kind": "ENUM",
+    "ref": "enum_LogicalSwitchesFunctions"
+   },
+   "lsPersist": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "lsState": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_MixData": {
+   "carryTrim": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "curve": {
+    "kind": "STRUCT",
+    "ref": "struct_CurveRef"
+   },
+   "delayDown": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "delayPrec": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "delayUp": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "destCh": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "flightModes": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "mixWarn": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "mltpx": {
+    "kind": "ENUM",
+    "ref": "enum_MixerMultiplex"
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "offset": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "speedDown": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "speedPrec": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "speedUp": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "srcRaw": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "swtch": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "weight": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_ModelData": {
+   "beepANACenter": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "checklistInteractive": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "curves": {
+    "kind": "ARRAY",
+    "ref": "struct_CurveHeader"
+   },
+   "customFn": {
+    "kind": "ARRAY",
+    "ref": "struct_CustomFunctionData"
+   },
+   "customThrottleWarningPosition": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "disableTelemetryWarning": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "disableThrottleWarning": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "displayChecklist": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "displayTrims": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "enableCustomThrottleWarning": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "expoData": {
+    "kind": "ARRAY",
+    "ref": "struct_ExpoData"
+   },
+   "extendedLimits": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "extendedTrims": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "failsafeChannels": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_16"
+   },
+   "flightModeData": {
+    "kind": "ARRAY",
+    "ref": "struct_FlightModeData"
+   },
+   "gvars": {
+    "kind": "ARRAY",
+    "ref": "struct_GVarData"
+   },
+   "header": {
+    "kind": "STRUCT",
+    "ref": "struct_ModelHeader"
+   },
+   "ignoreSensorIds": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "inputNames": {
+    "kind": "ARRAY",
+    "ref": "struct_string_24"
+   },
+   "jitterFilter": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "limitData": {
+    "kind": "ARRAY",
+    "ref": "struct_LimitData"
+   },
+   "logicalSw": {
+    "kind": "ARRAY",
+    "ref": "struct_LogicalSwitchData"
+   },
+   "mixData": {
+    "kind": "ARRAY",
+    "ref": "struct_MixData"
+   },
+   "modelCurvesDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelCustomScriptsDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelFMDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelGVDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelHeliDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelLSDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelRegistrationID": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "modelSFDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "modelTelemetryDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "moduleData": {
+    "kind": "ARRAY",
+    "ref": "struct_ModuleData"
+   },
+   "noGlobalFunctions": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "points": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_8"
+   },
+   "potsWarnEnabled": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "potsWarnMode": {
+    "kind": "ENUM",
+    "ref": "enum_PotsWarnMode"
+   },
+   "potsWarnPosition": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_8"
+   },
+   "radioGFDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "radioTrainerDisabled": {
+    "kind": "ENUM",
+    "ref": "enum_ModelOverridableEnable"
+   },
+   "rfAlarms": {
+    "kind": "STRUCT",
+    "ref": "struct_RFAlarmData"
+   },
+   "rssiAlarms": {
+    "kind": "STRUCT",
+    "ref": "struct_RssiAlarmData"
+   },
+   "rssiSource": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "screens": {
+    "kind": "ARRAY",
+    "ref": "struct_TelemetryScreenData"
+   },
+   "scriptsData": {
+    "kind": "ARRAY",
+    "ref": "struct_ScriptData"
+   },
+   "semver": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "showInstanceIds": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "swashR": {
+    "kind": "STRUCT",
+    "ref": "struct_SwashRingData"
+   },
+   "switchWarning": {
+    "kind": "ARRAY",
+    "ref": "struct_swtchWarn"
+   },
+   "switchWarningState": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "telemetryProtocol": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "telemetrySensors": {
+    "kind": "ARRAY",
+    "ref": "struct_TelemetrySensor"
+   },
+   "thrTraceSrc": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "thrTrim": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "thrTrimSw": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "throttleReversed": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "timers": {
+    "kind": "ARRAY",
+    "ref": "struct_TimerData"
+   },
+   "trainerData": {
+    "kind": "STRUCT",
+    "ref": "struct_TrainerModuleData"
+   },
+   "trimInc": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "usbJoystickCh": {
+    "kind": "ARRAY",
+    "ref": "struct_USBJoystickChData"
+   },
+   "usbJoystickCircularCut": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "usbJoystickExtMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "usbJoystickIfMode": {
+    "kind": "ENUM",
+    "ref": "enum_USBJoystickIfMode"
+   },
+   "varioData": {
+    "kind": "STRUCT",
+    "ref": "struct_VarioData"
+   },
+   "view": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_ModelHeader": {
+   "modelId": {
+    "kind": "ARRAY",
+    "ref": "struct_unsigned_8"
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   }
+  },
+  "struct_ModuleData": {
+   "antennaMode": {
+    "kind": "ENUM",
+    "ref": "enum_AntennaModes"
+   },
+   "channelsCount": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "channelsStart": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "failsafeMode": {
+    "kind": "ENUM",
+    "ref": "enum_FailsafeModes"
+   },
+   "mod": {
+    "kind": "UNION",
+    "ref": "union_anonymous_4_elmts"
+   },
+   "subType": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "type": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_PpmModule": {
+   "delay": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "frameLength": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "outputType": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "pulsePol": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_RFAlarmData": {
+   "critical": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "warning": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_RssiAlarmData": {
+   "critical": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "disabled": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "warning": {
+    "kind": "CUSTOM",
+    "ref": null
+   }
+  },
+  "struct_ScriptData": {
+   "file": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "inputs": {
+    "kind": "ARRAY",
+    "ref": "union_ScriptDataInput"
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   }
+  },
+  "struct_SwashRingData": {
+   "aileronSource": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "aileronWeight": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "collectiveSource": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "collectiveWeight": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "elevatorSource": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "elevatorWeight": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "type": {
+    "kind": "ENUM",
+    "ref": "enum_SwashType"
+   },
+   "value": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_TelemetryScreenData": {
+   "type": {
+    "kind": "CUSTOM",
+    "ref": null
+   },
+   "u": {
+    "kind": "UNION",
+    "ref": "union_TelemetryScreenData_u_elmts"
+   }
+  },
+  "struct_TelemetryScriptData": {
+   "file": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "inputs": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_16"
+   }
+  },
+  "struct_TelemetrySensor": {
+   "autoOffset": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "cfg": {
+    "kind": "UNION",
+    "ref": "union_anonymous_17_elmts"
+   },
+   "filter": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "id1": {
+    "kind": "UNION",
+    "ref": "union_anonymous_14_elmts"
+   },
+   "id2": {
+    "kind": "UNION",
+    "ref": "union_anonymous_15_elmts"
+   },
+   "label": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "logs": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "onlyPositive": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "persistent": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "prec": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "subId": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "type": {
+    "kind": "ENUM",
+    "ref": "enum_TelemetrySensorType"
+   },
+   "unit": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_TimerData": {
+   "countdownBeep": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "countdownStart": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "extraHaptic": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "minuteBeep": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "mode": {
+    "kind": "ENUM",
+    "ref": "enum_TimerModes"
+   },
+   "name": {
+    "kind": "STRING",
+    "ref": null
+   },
+   "persistent": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "showElapsed": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "start": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "swtch": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "value": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_TrainerModuleData": {
+   "channelsCount": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "channelsStart": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "delay": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "frameLength": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "mode": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "pulsePol": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_USBJoystickChData": {
+   "btn_num": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "inversion": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "mode": {
+    "kind": "ENUM",
+    "ref": "enum_USBJoystickCh"
+   },
+   "param": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "switch_npos": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_VarioData": {
+   "centerMax": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "centerMin": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "centerSilent": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "max": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "min": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "source": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   }
+  },
+  "struct_anonymous_10": {
+   "emi": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "phyMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "reserved": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "rfPower": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "telemetry": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_11": {
+   "raw12bits": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "telemetryBaudrate": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_12": {
+   "crsfArmingMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "crsfArmingTrigger": {
+    "kind": "SIGNED_CUST",
+    "ref": null
+   },
+   "spare3": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "telemetryBaudrate": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_13": {
+   "enableAETR": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "flags": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_16": {
+   "physID": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "rxIndex": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_18": {
+   "offset": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "ratio": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_19": {
+   "index": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "source": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_20": {
+   "sources": {
+    "kind": "ARRAY",
+    "ref": "struct_signed_8"
+   }
+  },
+  "struct_anonymous_21": {
+   "source": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_22": {
+   "alt": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "gps": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_5": {
+   "autoBindMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "disableMapping": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "disableTelemetry": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "lowPowerMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "optionValue": {
+    "kind": "SIGNED",
+    "ref": null
+   },
+   "receiverHigherChannels": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "receiverTelemetryOff": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_6": {
+   "power": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "receiverHigherChannels": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "receiverTelemetryOff": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_7": {
+   "noninverted": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "refreshRate": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_8": {
+   "racingMode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "receiverName": {
+    "kind": "ARRAY",
+    "ref": "struct_string_64"
+   },
+   "receivers": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "struct_anonymous_9": {
+   "mode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "reserved": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "rfPower": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "rx_freq": {
+    "kind": "ARRAY",
+    "ref": "struct_unsigned_8"
+   },
+   "rx_id": {
+    "kind": "ARRAY",
+    "ref": "struct_unsigned_8"
+   }
+  },
+  "struct_signed_16": {
+   "val": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_signed_8": {
+   "val": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_string_24": {
+   "val": {
+    "kind": "STRING",
+    "ref": null
+   }
+  },
+  "struct_string_64": {
+   "val": {
+    "kind": "STRING",
+    "ref": null
+   }
+  },
+  "struct_swtchWarn": {
+   "pos": {
+    "kind": "ENUM",
+    "ref": "enum_SwitchWarnPos"
+   },
+   "sw": {
+    "kind": "IDX_CUST",
+    "ref": null
+   }
+  },
+  "struct_trim_t": {
+   "mode": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "value": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "struct_unsigned_8": {
+   "val": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "union_ScriptDataInput": {
+   "u": {
+    "kind": "UNION",
+    "ref": "union_ScriptDataInput_elmts"
+   }
+  },
+  "union_ScriptDataInput_elmts": {
+   "source": {
+    "kind": "UNSIGNED_CUST",
+    "ref": null
+   },
+   "value": {
+    "kind": "SIGNED",
+    "ref": null
+   }
+  },
+  "union_TelemetryScreenData_u_elmts": {
+   "bars": {
+    "kind": "ARRAY",
+    "ref": "struct_FrSkyBarData"
+   },
+   "lines": {
+    "kind": "ARRAY",
+    "ref": "struct_FrSkyLineData"
+   },
+   "script": {
+    "kind": "STRUCT",
+    "ref": "struct_TelemetryScriptData"
+   }
+  },
+  "union_anonymous_14_elmts": {
+   "id": {
+    "kind": "UNSIGNED",
+    "ref": null
+   },
+   "persistentValue": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "union_anonymous_15_elmts": {
+   "formula": {
+    "kind": "ENUM",
+    "ref": "enum_TelemetrySensorFormula"
+   },
+   "frskyInstance": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_16"
+   },
+   "instance": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "union_anonymous_17_elmts": {
+   "calc": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_20"
+   },
+   "cell": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_19"
+   },
+   "consumption": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_21"
+   },
+   "custom": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_18"
+   },
+   "dist": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_22"
+   },
+   "param": {
+    "kind": "UNSIGNED",
+    "ref": null
+   }
+  },
+  "union_anonymous_4_elmts": {
+   "afhds3": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_10"
+   },
+   "crsf": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_12"
+   },
+   "dsmp": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_13"
+   },
+   "flysky": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_9"
+   },
+   "ghost": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_11"
+   },
+   "multi": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_5"
+   },
+   "ppm": {
+    "kind": "STRUCT",
+    "ref": "struct_PpmModule"
+   },
+   "pxx": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_6"
+   },
+   "pxx2": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_8"
+   },
+   "raw": {
+    "kind": "ARRAY",
+    "ref": "struct_unsigned_8"
+   },
+   "sbus": {
+    "kind": "STRUCT",
+    "ref": "struct_anonymous_7"
+   }
+  }
+ }
+}
