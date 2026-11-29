@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check the SkyWeave FC parameter baseline (contract B-D4).
 
-Three checks, each a subcommand. None of them writes a parameter to a
-flight controller, and none of them talks to hardware.
+Four checks, each a subcommand. None of them writes a parameter to a
+flight controller. Only ``fc`` talks to hardware, and it only reads.
 
 ``lint`` (no network, no SITL; standard library only)
     The file parses as ``NAME,VALUE`` lines, has no duplicate, and holds the
@@ -21,16 +21,38 @@ flight controller, and none of them talks to hardware.
     file and reads every parameter back over MAVLink. It reports the names
     SITL does not have (hardware-only parameters).
 
+``fc`` (needs pymavlink; a serial device also needs pyserial)
+    Connects to a running FC with a pymavlink connection string
+    (``--connect``), reads every parameter, compares it with the file in the
+    same way as ``sitl``, prints the firmware banner, and writes the whole
+    table to ``--dump``. It is read only: :class:`ParamReader` sends a GCS
+    ``HEARTBEAT`` (system 255), ``PARAM_REQUEST_LIST`` and
+    ``PARAM_REQUEST_READ``, and refuses every other message, so it has no
+    ``PARAM_SET`` and no command. This tool is not fc_link. [F1] says that
+    fc_link has no parameter-write path; this tool has none either. Loading
+    the file stays the operator's step with a ground station (fc README
+    section 6). Contract finding B-F96.
+
 Usage, from the repo root::
 
     python3 v2/deploy/fc/check_params.py lint
     python3 v2/deploy/fc/check_params.py meta --download
     v2/docker/sitl/run.sh shell -c "python deploy/fc/check_params.py sitl"
 
+and from ``v2/`` for a real FC (the device path is an example; ``--no-project``
+needs no ``uv sync``, and ``fc`` imports nothing from the package)::
+
+    uv run --no-project --with pymavlink==2.4.50 --with pyserial \\
+        python deploy/fc/check_params.py fc \\
+        --connect /dev/ttyACM0 --dump ../_local/bench/<date>/fc-params.param
+
 ``lint`` and ``meta`` exit 0 only when nothing fails. ``sitl`` exits 0 only
-when every parameter SITL has reads back with the file's value. The script
-is not part of the pytest tiers: ``meta --download`` needs the network and
-``sitl`` needs the SITL platform.
+when every parameter SITL has reads back with the file's value. ``fc`` exits
+0 only when every line of the file is on the FC with the file's value; 1
+when a line differs; 3 when none differs but a line is not on the FC; 2 when
+it cannot connect or hears no autopilot. The script is not part of the
+pytest tiers: ``meta --download`` needs the network, ``sitl`` needs the SITL
+platform and ``fc`` needs an FC.
 """
 
 from __future__ import annotations
@@ -611,16 +633,173 @@ def _f32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def run_sitl(params: dict[str, float], param_file: Path, dump: Path | None) -> int:
-    # Imported here: lint and meta need only the standard library. The
-    # MAVLink encoder is the pilot link's own (pymavlink, ardupilotmega v2).
-    from skyweave2.drone.sitl import SitlInstance, ensure_sitl, free_instance
+READ_ONLY_SENDS = frozenset({"HEARTBEAT", "PARAM_REQUEST_LIST", "PARAM_REQUEST_READ"})
+"""The only MAVLink messages the read-back may send ([F1]; finding B-F96). A GCS
+heartbeat and the two parameter requests change nothing on the vehicle."""
+
+GCS_SYSID, GCS_COMPID = 255, 190
+"""The read-back's own MAVLink ID: a ground station's (Mission Planner's). Never
+system 1: the baseline's companion-loss failsafe watches system 1 (B-D5), and a
+heartbeat from system 1 would hide a companion loss (fc README section 11.5)."""
+
+
+class ReadOnlyError(RuntimeError):
+    """The read-back was asked to send a message that is not a read."""
+
+
+class ParamReader:
+    """Reads an autopilot's parameters over one MAVLink byte stream.
+
+    ``write`` takes the bytes of one frame; ``read`` returns the bytes that came
+    in (``b""`` when none). :meth:`send` refuses every message type outside
+    :data:`READ_ONLY_SENDS`, so this class has no parameter-write path and no
+    command path. ``target`` is the autopilot's (system, component); with None it
+    is taken from the first autopilot ``HEARTBEAT`` heard.
+    """
+
+    def __init__(
+        self,
+        write: Callable[[bytes], object],
+        read: Callable[[], bytes],
+        target: tuple[int, int] | None = None,
+    ) -> None:
+        # Imported here: lint and meta need only the standard library. The
+        # encoder is the pilot link's own (pymavlink, ardupilotmega v2).
+        from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+        self._mavlink2 = mavlink2
+        self._write, self._read = write, read
+        self._enc = mavlink2.MAVLink(None, srcSystem=GCS_SYSID, srcComponent=GCS_COMPID)
+        self._parser = mavlink2.MAVLink(None)
+        self._parser.robust_parsing = True
+        self.target = target
+        self.heartbeat_msg: object | None = None  # the newest HEARTBEAT of the target
+        self.heard: dict[tuple[int, int], str] = {}  # every HEARTBEAT source and its type
+        self.statustext: list[str] = []  # STATUSTEXT of the target, in order
+        self.sent: dict[str, int] = {}  # message type -> count, for the report
+
+    def send(self, msg: object) -> None:
+        kind = msg.get_type()  # type: ignore[attr-defined]
+        if kind not in READ_ONLY_SENDS:
+            raise ReadOnlyError(
+                f"{kind} is not a read; the read-back sends only {sorted(READ_ONLY_SENDS)}"
+            )
+        self._write(bytes(msg.pack(self._enc)))  # type: ignore[attr-defined]
+        self.sent[kind] = self.sent.get(kind, 0) + 1
+
+    def heartbeat(self) -> None:
+        m = self._mavlink2
+        self.send(
+            self._enc.heartbeat_encode(
+                m.MAV_TYPE_GCS, m.MAV_AUTOPILOT_INVALID, 0, 0, m.MAV_STATE_ACTIVE
+            )
+        )
+
+    def request_list(self) -> None:
+        assert self.target is not None
+        self.send(self._enc.param_request_list_encode(*self.target))
+
+    def request_read(self, name: str) -> None:
+        assert self.target is not None
+        self.send(self._enc.param_request_read_encode(*self.target, name.encode("ascii"), -1))
+
+    def poll(self) -> list[object]:
+        """The messages of the target that came in since the last poll."""
+        out = []
+        for msg in self._parser.parse_buffer(self._read()) or []:
+            kind = msg.get_type()
+            if kind == "BAD_DATA":
+                continue
+            src = (msg.get_srcSystem(), msg.get_srcComponent())
+            if kind == "HEARTBEAT":
+                entry = self._mavlink2.enums["MAV_TYPE"].get(msg.type)
+                self.heard[src] = entry.name if entry is not None else str(msg.type)
+                if self.target is None and msg.autopilot != self._mavlink2.MAV_AUTOPILOT_INVALID:
+                    self.target = src
+            if src != self.target:
+                continue
+            if kind == "HEARTBEAT":
+                self.heartbeat_msg = msg
+            elif kind == "STATUSTEXT":
+                self.statustext.append(msg.text)
+            out.append(msg)
+        return out
+
+
+def read_param_table(reader: ParamReader, names: list[str]) -> tuple[dict[str, float], int, bool]:
+    """Every parameter of the target: ``(values, count the FC gave, table complete)``.
+
+    The whole table first, then by name whatever the stream dropped. With one
+    request and no heartbeat the SITL stream stopped at 32 of 1369 (2026-11-27).
+    With a 1 Hz GCS heartbeat and a repeated request (at most 4) it completes.
+    Which of the two fixed it was not isolated.
+    """
+    values: dict[str, float] = {}
+    count = 0
+
+    def take() -> None:
+        nonlocal count
+        for msg in reader.poll():
+            if msg.get_type() == "PARAM_VALUE":  # type: ignore[attr-defined]
+                values[msg.param_id] = float(msg.param_value)  # type: ignore[attr-defined]
+                count = max(count, int(msg.param_count))  # type: ignore[attr-defined]
+
+    reader.request_list()
+    deadline = time.monotonic() + 180.0
+    last_n, last_t, last_hb, requests = -1, time.monotonic(), time.monotonic(), 1
+    while time.monotonic() < deadline:
+        take()
+        now = time.monotonic()
+        if count and len(values) >= count:
+            break
+        if now - last_hb >= 1.0:
+            reader.heartbeat()
+            last_hb = now
+        if len(values) != last_n:
+            last_n, last_t = len(values), now
+        elif now - last_t > 5.0:
+            if requests >= 4:
+                break
+            reader.request_list()
+            requests += 1
+            last_t = now
+        time.sleep(0.01)
+    table_complete = bool(count) and len(values) >= count
+    for name in names:
+        for _ in range(3):
+            if name in values:
+                break
+            reader.request_read(name)
+            t_end = time.monotonic() + 1.5
+            while name not in values and time.monotonic() < t_end:
+                take()
+                time.sleep(0.01)
+    return values, count, table_complete
+
+
+def compare_params(
+    params: dict[str, float], values: dict[str, float]
+) -> tuple[list[str], list[tuple[str, float, float]], list[str]]:
+    """``(equal, different, missing)``. ArduPilot holds a parameter as float32, so
+    the file's value is rounded to float32 first; then a relative 1e-6 decides."""
+    missing = sorted(n for n in params if n not in values)
+    equal, wrong = [], []
+    for name, want in params.items():
+        if name not in values:
+            continue
+        if abs(values[name] - _f32(want)) > 1e-6 * max(1.0, abs(want)):
+            wrong.append((name, want, values[name]))
+        else:
+            equal.append(name)
+    return equal, wrong, missing
+
+
+def make_baseline_sitl(param_file: Path, paths: object, instance: int) -> object:
+    """A pinned SITL with ``param_file`` as a third defaults file, after copter.parm
+    and the companion stream file. A defaults file is not a parameter write ([F1])."""
+    from skyweave2.drone.sitl import SitlInstance
 
     class BaselineSitl(SitlInstance):
-        """SITL with the baseline as a third defaults file, after copter.parm
-        and the companion stream file. A defaults file is not a parameter
-        write ([F1])."""
-
         def prepare(self) -> list[str]:
             argv = super().prepare()
             assert self.workdir is not None
@@ -630,72 +809,29 @@ def run_sitl(params: dict[str, float], param_file: Path, dump: Path | None) -> i
             argv[i] = f"{argv[i]},{copy}"
             return argv
 
-    sitl = BaselineSitl(ensure_sitl(), instance=free_instance())
-    values: dict[str, float] = {}
-    count = 0
+    return BaselineSitl(paths, instance=instance)  # type: ignore[arg-type]
+
+
+def run_sitl(params: dict[str, float], param_file: Path, dump: Path | None) -> int:
+    from skyweave2.drone.sitl import ensure_sitl, free_instance
+
+    sitl = make_baseline_sitl(param_file, ensure_sitl(), free_instance())
     try:
-        pilot = sitl.start(timeout_s=60.0)
-
-        def take() -> None:
-            nonlocal count
-            for msg in pilot.poll():
-                if msg.get_type() == "PARAM_VALUE":
-                    values[msg.param_id] = float(msg.param_value)
-                    count = max(count, int(msg.param_count))
-
-        # The whole table first, then by name whatever the stream dropped.
-        # With one request and no heartbeat the stream stopped at 32 of 1369
-        # (2026-11-27). With a 1 Hz GCS heartbeat and a repeated request (at
-        # most 4) it completes. Which of the two fixed it was not isolated.
-        request = pilot._mav.param_request_list_encode(pilot.fc_sysid, pilot.fc_compid)
-        pilot.send(request)
-        deadline = time.monotonic() + 180.0
-        last_n, last_t, last_hb, requests = -1, time.monotonic(), time.monotonic(), 1
-        while time.monotonic() < deadline:
-            take()
-            now = time.monotonic()
-            if count and len(values) >= count:
-                break
-            if now - last_hb >= 1.0:
-                pilot.heartbeat()
-                last_hb = now
-            if len(values) != last_n:
-                last_n, last_t = len(values), now
-            elif now - last_t > 5.0:
-                if requests >= 4:
-                    break
-                pilot.send(request)
-                requests += 1
-                last_t = now
-            time.sleep(0.01)
-        table_complete = bool(count) and len(values) >= count
-        for name in params:
-            for _ in range(3):
-                if name in values:
-                    break
-                pilot.send(
-                    pilot._mav.param_request_read_encode(
-                        pilot.fc_sysid, pilot.fc_compid, name.encode("ascii"), -1
-                    )
-                )
-                t_end = time.monotonic() + 1.5
-                while name not in values and time.monotonic() < t_end:
-                    take()
-                    time.sleep(0.01)
-        log = sitl.log_text()
+        pilot = sitl.start(timeout_s=60.0)  # type: ignore[attr-defined]
+        reader = ParamReader(
+            pilot._transport.send, pilot._transport.recv, (pilot.fc_sysid, pilot.fc_compid)
+        )
+        values, count, table_complete = read_param_table(reader, list(params))
+        log = sitl.log_text()  # type: ignore[attr-defined]
     finally:
-        sitl.stop()
+        sitl.stop()  # type: ignore[attr-defined]
 
     print(f"sitl: read {len(values)} of {count} SITL parameters (table complete: {table_complete})")
     if dump is not None:
         dump.parent.mkdir(parents=True, exist_ok=True)
         dump.write_text("".join(f"{k},{values[k]:.9g}\n" for k in sorted(values)))
         print(f"sitl: wrote {dump}")
-    missing = sorted(n for n in params if n not in values)
-    wrong = []
-    for name, want in params.items():
-        if name in values and abs(values[name] - _f32(want)) > 1e-6 * max(1.0, abs(want)):
-            wrong.append((name, want, values[name]))
+    _, wrong, missing = compare_params(params, values)
     for name, want, got in wrong:
         print(f"  FAIL {name}: file {want:g}, SITL reads {got:g}")
     ignored = sorted(set(re.findall(r"Ignored unknown param (\S+)", log)))
@@ -711,17 +847,116 @@ def run_sitl(params: dict[str, float], param_file: Path, dump: Path | None) -> i
 
 
 # --------------------------------------------------------------------------
+# fc: read the values back from a real FC (read only)
+# --------------------------------------------------------------------------
+
+FIRMWARE_RE = re.compile(r"^Ardu\w+ V\d")
+"""The first banner line of ArduPilot, for example ``ArduCopter V4.7.0 (<git hash>)``.
+ArduPilot sends its banner as STATUSTEXT when it gets ``PARAM_REQUEST_LIST``."""
+
+
+def run_fc(params: dict[str, float], connect: str, baud: int, dump: Path, timeout_s: float) -> int:
+    """Exit 0: every line reads back equal. 1: a line differs. 3: no line differs,
+    but a line is not on the FC. 2: no connection or no autopilot heartbeat."""
+    if Path(connect).is_file():
+        print(f"error: {connect} is a file, not a link to an FC", file=sys.stderr)
+        return 2
+    from pymavlink import mavutil
+
+    try:
+        conn = mavutil.mavlink_connection(
+            connect, baud=baud, source_system=GCS_SYSID, source_component=GCS_COMPID
+        )
+    except ModuleNotFoundError as exc:
+        print(
+            f"error: {exc}. A serial device needs pyserial, which the lock file does not "
+            "hold: run with `uv run --no-project --with pymavlink==2.4.50 --with pyserial "
+            "python deploy/fc/check_params.py fc ...`",
+            file=sys.stderr,
+        )
+        return 2
+    except Exception as exc:  # noqa: BLE001 - any failure to open is a usage error here
+        print(f"error: cannot open {connect}: {exc}", file=sys.stderr)
+        return 2
+
+    def read() -> bytes:
+        data = conn.recv(4096)
+        return data.encode("latin-1") if isinstance(data, str) else bytes(data or b"")
+
+    reader = ParamReader(conn.write, read)
+    try:
+        print(f"fc: connected to {connect}; it sends only {', '.join(sorted(READ_ONLY_SENDS))}")
+        deadline = time.monotonic() + timeout_s
+        last_hb = 0.0
+        while reader.heartbeat_msg is None and time.monotonic() < deadline:
+            if time.monotonic() - last_hb >= 1.0:
+                reader.heartbeat()
+                last_hb = time.monotonic()
+            reader.poll()
+            time.sleep(0.01)
+        if reader.heartbeat_msg is None:
+            print(f"error: no autopilot HEARTBEAT in {timeout_s:g} s on {connect}", file=sys.stderr)
+            return 2
+        hb = reader.heartbeat_msg
+        armed = bool(hb.base_mode & reader._mavlink2.MAV_MODE_FLAG_SAFETY_ARMED)  # type: ignore[attr-defined]
+        sysid, compid = reader.target  # type: ignore[misc]
+        state = "ARMED" if armed else "disarmed"
+        print(f"fc: autopilot is system {sysid}, component {compid}; {state}")
+        values, count, table_complete = read_param_table(reader, list(params))
+        t_end = time.monotonic() + 1.0  # the banner can come after the last value
+        while not any(FIRMWARE_RE.match(t) for t in reader.statustext) and time.monotonic() < t_end:
+            reader.poll()
+            time.sleep(0.01)
+    finally:
+        conn.close()
+
+    firmware = next((t for t in reader.statustext if FIRMWARE_RE.match(t)), None)
+    print(f"fc: firmware: {firmware or 'not reported (no banner STATUSTEXT seen)'}")
+    for text in dict.fromkeys(reader.statustext):
+        print(f"fc: statustext: {text}")
+    heard = ", ".join(f"{s}/{c} {t}" for (s, c), t in sorted(reader.heard.items()))
+    print(f"fc: heartbeats heard from (system/component type): {heard}")
+    print(f"fc: read {len(values)} of {count} FC parameters (table complete: {table_complete})")
+    dump.parent.mkdir(parents=True, exist_ok=True)
+    header = [f"# check_params.py fc: system {sysid}, component {compid}"]
+    header += [f"# statustext: {t}" for t in dict.fromkeys(reader.statustext)]
+    dump.write_text(
+        "\n".join(header) + "\n" + "".join(f"{k},{values[k]:.9g}\n" for k in sorted(values))
+    )
+    print(f"fc: wrote {dump}")
+
+    equal, wrong, missing = compare_params(params, values)
+    for name, want, got in wrong:
+        print(f"  DIFF {name}: file {want:g}, FC reads {got:g}")
+    n_eq, n_diff, n_miss = len(equal), len(wrong), len(missing)
+    print(f"fc: {n_eq} equal, {n_diff} different, {n_miss} in the file and not on the FC")
+    if missing:
+        print("      " + ", ".join(missing))
+    if not table_complete and missing:
+        print("fc: WARNING: the table was incomplete; a missing name was asked for 3 times")
+    print("fc: sent " + ", ".join(f"{k} x{n}" for k, n in sorted(reader.sent.items())))
+    return 1 if wrong else 3 if missing else 0
+
+
+# --------------------------------------------------------------------------
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("check", choices=("lint", "meta", "sitl"))
+    ap.add_argument("check", choices=("lint", "meta", "sitl", "fc"))
     ap.add_argument("--file", type=Path, default=DEFAULT_PARAM_FILE, help="the parameter file")
     ap.add_argument("--release", default=DEFAULT_RELEASE, help="Copter release (meta)")
     ap.add_argument("--pdef", type=Path, default=None, help="apm.pdef.xml (meta)")
     ap.add_argument("--download", action="store_true", help="fetch apm.pdef.xml if missing (meta)")
-    ap.add_argument("--dump", type=Path, default=None, help="write every SITL parameter (sitl)")
+    ap.add_argument(
+        "--dump", type=Path, default=None, help="write every parameter (sitl; fc: needed)"
+    )
+    ap.add_argument("--connect", default=None, help="pymavlink connection string of the FC (fc)")
+    ap.add_argument("--baud", type=int, default=115200, help="serial baud rate (fc)")
+    ap.add_argument("--timeout", type=float, default=10.0, help="seconds to wait for the FC (fc)")
     args = ap.parse_args(argv)
+    if args.check == "fc" and (args.connect is None or args.dump is None):
+        ap.error("fc needs --connect and --dump")
 
     try:
         params = parse_param_file(args.file)
@@ -740,6 +975,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             download_pdef(args.release, pdef)
         return run_meta(params, pdef, args.release)
+    if args.check == "fc":
+        return run_fc(params, args.connect, args.baud, args.dump, args.timeout)
     return run_sitl(params, args.file, args.dump)
 
 
