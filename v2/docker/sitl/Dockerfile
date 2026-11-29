@@ -36,7 +36,9 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 # Decision E1-D17 (finding E1-F34): pin the OpenBLAS kernel that numpy loads.
 # OpenBLAS picks a kernel from the CPU. On a CPU with AVX-512 it is SkylakeX,
 # which fuses multiply and add in two 3x3 products of the synthetic camera, and
-# the [S11] fingerprint test then gets another hash. With the Haswell kernel the
-# hash is the recorded one. OpenBLAS does not check that the CPU can run the
-# kernel it is told to use (finding E1-F35). See README.md.
-ENV OPENBLAS_CORETYPE=HASWELL
+# the [S11] fingerprint test then gets another hash. With the Nehalem kernel the
+# hash is the recorded one. NEHALEM and not HASWELL: OpenBLAS does not check
+# that the CPU can run the kernel it is told to use, and this image also runs
+# under Rosetta. The Nehalem kernel needs no AVX (E1-D17 as amended, finding
+# E1-F35). See README.md.
+ENV OPENBLAS_CORETYPE=NEHALEM

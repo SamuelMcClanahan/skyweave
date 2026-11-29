@@ -9,9 +9,11 @@ import platform
 # that loads numpy (skyweave2.contracts below is the first). This file is the place
 # because pytest imports it before tests/drone/conftest.py, where the line is too
 # late (finding E1-F35). A value already in the environment wins. x86-64 only:
-# HASWELL is an x86 kernel, and the pin does not cover arm64.
+# NEHALEM is an x86 kernel, and the pin does not cover arm64. NEHALEM and not
+# HASWELL: OpenBLAS does not check a forced kernel against the CPU, and the
+# Nehalem kernel needs no AVX (E1-D17 as amended, E1-F35).
 if platform.machine() in ("x86_64", "AMD64"):
-    os.environ.setdefault("OPENBLAS_CORETYPE", "HASWELL")
+    os.environ.setdefault("OPENBLAS_CORETYPE", "NEHALEM")
 
 import pytest
 
