@@ -711,6 +711,9 @@ def _fixture_series(name: str) -> list[list[Any]]:
     [
         ("stage_1_then_stage_2", True, False),  # press 1, then press 2
         ("tx_off_and_on_stage_1", False, True),  # press 1, then the transmitter is off and on
+        # B-D16: a restart in a flight with no stop comes back in stage 1. Its only channel 7
+        # rise is the first frame after the gap, so the guard below fails if B-D16 is lost.
+        ("tx_restart_idle", False, True),
     ],
 )
 def test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture(
@@ -723,7 +726,9 @@ def test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture(
     puts the motor outputs at their disarmed value, and they stay there while channel 5
     is low; (3) through a gap with no frames a landing continues (``FS_OPTIONS`` bit 3),
     and a first frame back with channel 5 high stops nothing; (4) while channel 7 stays
-    high and the mode switch does not move, the FC shows no mode but LAND.
+    high and the mode switch does not move, the FC shows no mode but LAND. In
+    ``tx_restart_idle`` (B-D16) the rise of (1) is the first frame after a gap: the FC is
+    in RTL from the radio failsafe then, and LAND must still come.
 
     A gap is played as a radio failsafe (throttle channel below ``FS_THR_VALUE``): this SITL
     setup has no "no frames" input. No companion runs, so the companion-loss failsafe is
