@@ -199,6 +199,20 @@ cancel one another (B-F66)."""
 THR_BHV_CANCELS_LANDING = 2
 """``PILOT_THR_BHV`` bit 1: a high throttle stick cancels a landing (B-F72)."""
 
+RC_OPTIONS_BASELINE = 8736
+"""``RC_OPTIONS`` bits 5, 9 and 13, and no other bit (B-F86). Bit 0 makes the FC
+ignore the receiver: both stages of the stop are then dead. Bit 7 lets a channel
+be reversed. Bit 1 ("Ignore MAVLink Overrides") is the owner's open decision
+(B-F59, B-F73): if he says yes, this value and the baseline line become 8738."""
+
+FENCE_LOCKS_MODE = 1
+"""``FENCE_OPTIONS`` bit 0: after a fence action the FC refuses each mode change
+until the breach is cleared. Stage 1 is such a mode change (B-F86)."""
+
+PLAN_OPTION_CHANNELS = frozenset({5, 6, 7, 8})
+"""The channels whose ``RCn_OPTION`` line has its own rule: 5 (R07), 6 (R05),
+7 (R21) and 8 (R06). The channel plan gives no other channel an FC function."""
+
 ARM_ESTOP, MOTOR_ESTOP = 165, 31
 """RC options "Arm / Emergency Motor Stop" and "Motor Emergency Stop". The two
 share one stop flag in the FC: a press on a channel with 31 clears a stop that
@@ -253,6 +267,41 @@ def _landing_not_cancelled(p: dict[str, float]) -> str | None:
         return f"PILOT_THR_BHV is {v}; the file must hold it, so that an old value cannot stay"
     if int(v) & THR_BHV_CANCELS_LANDING:
         return f"PILOT_THR_BHV {v:g} sets bit 1: a high throttle stick would cancel a landing"
+    return None
+
+
+def _rc_options_value(p: dict[str, float]) -> str | None:
+    v = p.get("RC_OPTIONS")
+    if v != RC_OPTIONS_BASELINE:
+        return (
+            f"RC_OPTIONS is {v}, expected {RC_OPTIONS_BASELINE} (bits 5, 9 and 13 only): a "
+            "different value can make the FC ignore the receiver or read a switch the other way"
+        )
+    return None
+
+
+def _fence_keeps_modes_free(p: dict[str, float]) -> str | None:
+    v = p.get("FENCE_OPTIONS")
+    if v is None or v != int(v) or v < 0:
+        return f"FENCE_OPTIONS is {v}; the file must hold it, so that an old value cannot stay"
+    if int(v) & FENCE_LOCKS_MODE:
+        return (
+            f"FENCE_OPTIONS {v:g} sets bit 0: after a fence action the FC would refuse LAND "
+            "from the stage 1 switch"
+        )
+    return None
+
+
+def _no_stray_rc_option(p: dict[str, float]) -> str | None:
+    stray = sorted(
+        k
+        for k, v in p.items()
+        if (m := re.match(r"^RC(\d+)_OPTION$", k))
+        and int(m.group(1)) not in PLAN_OPTION_CHANNELS
+        and v != 0
+    )
+    if stray:
+        return f"{stray} gives an FC function to a channel that the channel plan does not use"
     return None
 
 
@@ -403,6 +452,22 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
         _land_switch,
     ),
     ("R22", "A high throttle stick does not cancel a landing (B-D12)", _landing_not_cancelled),
+    (
+        "R23",
+        "RC_OPTIONS is 8736: the FC reads the receiver, no switch is reversed (B-F86); "
+        "8738 only with the owner's yes to bit 1",
+        _rc_options_value,
+    ),
+    (
+        "R24",
+        "A fence action does not lock the mode: FENCE_OPTIONS is in the file, bit 0 clear (B-F86)",
+        _fence_keeps_modes_free,
+    ),
+    (
+        "R25",
+        "No RC option on a channel outside the channel plan (1 to 4, 9 to 16) (B-F86)",
+        _no_stray_rc_option,
+    ),
 )
 """Project rules. A rule returns None (holds) or the reason it fails."""
 
