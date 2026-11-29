@@ -313,7 +313,7 @@ ack (companion -> the command's sender):
 
   | `stream` | Other fields | Content |
   | --- | --- | --- |
-  | `meta` | `format` = `skyweave-drone-rec`, `format_v` = 1, `config` (object) | First line. The configuration replay needs: mission constants (including `coast_cap`, `track_timeout_ms`), guidance constants, camera model (mount and lens names, `R_body_cam`, `f`, `cx`, `cy`, distortion; V-D1, V-D11), link constants, law name, gate setting, and, when the companion runs the tracker (E2-D5), the tracker constants (key `tracker`) with its `id_base` [K4]. Never the token. A camera object without the names and distortion (an E1 recording) reads as the E1 camera: `c3_forward`, `e1_f1000`, no distortion |
+  | `meta` | `format` = `skyweave-drone-rec`, `format_v` = 1, `config` (object) | First line. The configuration replay needs: mission constants (including `coast_cap`, `track_timeout_ms`), guidance constants, camera model (mount and lens names, `R_body_cam`, `f`, `cx`, `cy`, distortion; V-D1, V-D11), link constants, law name, gate setting, and, when the companion runs the tracker (E2-D5), the tracker constants (key `tracker`) with its `id_base` [K4]. Never the token. A camera object without the names and distortion (an E1 recording) reads as the E1 camera: `c3_forward`, `e1_f1000`, no distortion. A mission object without `launch_arm_window_ms` (a recording made before B-D11) reads as 0: one arm request, on entering `LAUNCH` ([M12]) |
   | `detection`, `track`, `mission_state`, `fc_link_health`, `ack` | `pkt` (the packet object) | Packets as on the wire |
   | `command` | `pkt` (the command object; it never contains `token`), `auth_ok` (bool) | Commands as received; the token is removed and replaced by the authentication result. A command record that carries a token is malformed |
   | `mavlink` | `dir` (`rx` or `tx`), `raw` (base64 of the MAVLink2 frame bytes) | Every MAVLink frame the companion receives or sends |
@@ -473,9 +473,22 @@ Every transition the code makes is a row here; any other change is a defect.
 ### 4.5 Effects
 
 - **[M12]** On entering `LAUNCH` the mission requests arm and takeoff to
-  `search_alt`. [M10] governs `RTL` and `LAND` requests. On entering a state
-  listed in the tone table (§9) it requests that tone. The mission requests
-  nothing else from the FC; velocity setpoints come from guidance.
+  `search_alt`. While it stays in `LAUNCH` it requests them again (B-D11):
+  on each tick with link up, mode `GUIDED`, on_ground, disarmed and attitude
+  fresh (the T03 vehicle conditions), at most once per `exit_retry_ms`,
+  counted from the request on entry. The first tick in `LAUNCH` with link up
+  and the vehicle armed ends these requests for the rest of that `LAUNCH`; a
+  later disarm does not start them again. They also end when more than
+  `launch_arm_window_ms` has passed since the T03 stamp: the first tick in
+  `LAUNCH` after that, with link up and the requests not yet ended, logs
+  `launch_arm:expired`. The mission then stays in `LAUNCH` and requests no
+  arm (T17, T19 and T20 are its exits, E1-F11). With `launch_arm_window_ms`
+  = 0 the mission requests arm and takeoff one time, on entry, and logs no
+  `launch_arm:expired` (the rule before B-D11). The mission never reads the
+  FC's answer to a request. [M10] governs `RTL` and `LAND` requests. On
+  entering a state listed in the tone table (§9) it requests that tone. The
+  mission requests nothing else from the FC; velocity setpoints come from
+  guidance.
 
 ### 4.6 Event vocabulary (Chosen; receivers ignore unknown names)
 
@@ -491,7 +504,8 @@ Every transition the code makes is a row here; any other change is a defect.
 | `cmd:<command>:<result>` | Every command received while a state exists, with its ack result; a true retry [P5a] adds no second event |
 | `budget:<flight_time|battery|geofence|reacquire>` | T17 |
 | `failsafe:<fc_link|ground_link|mode>` | T18, T20 |
-| `fc_request:<RTL|LAND|ARM_AND_TAKEOFF>` | Each FC request [M10], [M12] |
+| `fc_request:<RTL|LAND|ARM_AND_TAKEOFF>` | Each FC request [M10], [M12]; in `LAUNCH` one per arm request (B-D11) |
+| `launch_arm:expired` | [M12]: `launch_arm_window_ms` ended with the vehicle not armed; the mission requests no arm for the rest of that `LAUNCH` (B-D11) |
 | `tone:<name>` | A tone request |
 
 ## 5. Guidance v1 (Chosen; numbers Provisional, brief 3.5-3.6)
@@ -844,7 +858,8 @@ From brief §6 unless marked "E1". All Provisional.
 | `ground_link_timeout_ms` | 5000 (E1) | [U4], [U6]: display only (B-D7); T18 does not read it |
 | `takeoff_done_frac` | 0.9 (E1) | T04 |
 | `approve_settle_ms` | 1000 (E1) | [M8] |
-| `exit_retry_ms` | 1000 (E1) | [M10] |
+| `exit_retry_ms` | 1000 (E1) | [M10], [M12] |
+| `launch_arm_window_ms` | 15000 (B-D11) | [M12] |
 | `tick_hz` | 20 (E1) | [R3], [G11] |
 | camera mount (V-D1) | `c3_forward` (E1; the E1 gate and probes P1-P7) or `cone_up` (E2-D2; E2b and the E2 gate). Both nominal, not measured (E1-F9) | [C3] |
 | camera lens `f`, `cx`, `cy` (V-D1) | `e1_f1000`: 1000 px, 959.5, 599.5 (E1 placeholder). `hfov100`: 806 px, 959.5, 599.5 (100 deg HFOV, `960 / tan(50 deg)` = 805.5; half-angles 50.0 deg along u, 36.7 deg along v; V-F1, E2-D2). Both uncalibrated (E1-F3) | [G1] |
@@ -876,7 +891,7 @@ Tone table (E1, [F8], [M12]): `ACQUIRING`, `ENGAGED`, `TOUCH`, `LOST`,
 | --- | --- | --- | --- |
 | P | [C5]-[C9], [P1]-[P5] | Golden packet fixtures beside the tests; byte-exact canonical encoding; decode/encode round-trip; unknown-field tolerance; version, type, range, and undecodable-input rejection through one error type | fast |
 | R | [R1]-[R4] | Recording round-trip; token never recorded; replay of a recorded stream reproduces mission states, acks (except `rejected_malformed`), and setpoints, and, when the tracker runs in the core, the track records (E2-D5); miss vector recomputed offline | fast |
-| M | [M1]-[M12], T01-T24 | Every transition and every command rejection; precedence; lock stickiness against a higher-scoring track; approve settle; edge-gated launch; exit retries | fast |
+| M | [M1]-[M12], T01-T24 | Every transition and every command rejection; precedence; lock stickiness against a higher-scoring track; approve settle; edge-gated launch; exit retries; arm requests in `LAUNCH` (B-D11) | fast |
 | K | [K1]-[K4], [P2a], [P2b] | Provisional tracker: M-of-N confirm, coast cap and final packet, id uniqueness across restarts; world angles (V-D10): one id through the vehicle's yaw and pitch, a zenith pass, re-centering, degraded frames dropped, the packet's line of sight and pixels | fast |
 | G | [G1]-[G12] | Synthetic geometry: known offsets give known commands, commit decisions, and miss vectors | fast |
 | F | [F1]-[F11] | Interlock refusal and SITL proof, gate provably blocks sends, setpoint form and limits, staleness via injected clock, radio approve detector; SITL scripted run (arm, takeoff, velocity, land) and injected attitude staleness | fast + slow (SITL) |
