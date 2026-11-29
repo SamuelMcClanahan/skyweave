@@ -10,7 +10,7 @@ V-F6 airframe numbers. It was not loaded on the real flight controller (FC).
 
 | File | Content |
 | --- | --- |
-| `skyweave_cone_x.param` | 132 parameters, `NAME,VALUE`, in 15 groups |
+| `skyweave_cone_x.param` | 133 parameters, `NAME,VALUE`, in 15 groups |
 | `README.md` | This file: the reason and the source of each value |
 | `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back |
 
@@ -214,7 +214,7 @@ companion asks for each message with `MAV_CMD_SET_MESSAGE_INTERVAL`
 | Parameter | Value | Why | Source |
 | --- | --- | --- | --- |
 | `RC_PROTOCOLS` | 512 | CRSF only (bit 9). The FC cannot detect a different protocol by mistake | PARAM |
-| `RC_OPTIONS` | 8736 | Bit 5 (32): throttle must be at zero to arm (default). Bit 9 (512): no CRSF mode/rate message for ExpressLRS. Bit 13 (8192): 420 kbaud for ExpressLRS | CRSF; PARAM |
+| `RC_OPTIONS` | 8736 | Bit 5 (32): throttle must be at zero to arm (default). Bit 9 (512): no CRSF mode/rate message for ExpressLRS. Bit 13 (8192): 420 kbaud for ExpressLRS. Lint rule R23 holds this value exactly: bit 0 would make the FC ignore the receiver (no stage of the emergency stop would act), and bit 7 lets a switch be reversed. Bit 1 ("Ignore MAVLink Overrides") is the owner's open decision (section 12.9, point 2): with his yes the value and the rule change to 8738 | CRSF; PARAM; Contract B-F86 |
 | `RSSI_TYPE` | 3 | Signal strength comes from the receiver protocol | CRSF |
 | `RCMAP_ROLL` | 1 | Channel order AETR. Default. CHECK 5 | PARAM |
 | `RCMAP_PITCH` | 2 | As above | PARAM |
@@ -338,6 +338,7 @@ Planner. `check_params.py lint` refuses `MAV_OPTIONS` in the file.
 | `FENCE_RADIUS` | 80 | The mission returns at 60 m (`geofence_radius_m`). The FC fence is the second barrier, 20 m farther | Contract §9, T17 |
 | `FENCE_ALT_MAX` | 50 | 50 m above home. Room for RTL at 15 m and for a balloon above the 10 m search altitude | Contract §9 (`search_alt`), E2-D6 |
 | `FENCE_MARGIN` | 2 | Default | PARAM |
+| `FENCE_OPTIONS` | 0 | Default. Bit 0 must stay off: with it the FC refuses each mode change after a fence action until the breach is cleared, and stage 1 of the emergency stop is such a mode change (section 12.5, rows 68 and 69). The line is in the file so that an old value on the FC cannot stay. Lint rule R24 | Contract B-D12, B-F86; PARAM |
 
 ### 3.8 RTL and LAND
 
@@ -524,7 +525,7 @@ own 5-column format and skip every line of this file. Neither was tried
 here. With QGroundControl, continue only if the comparison shows the
 parameters of this file.
 
-The file holds 132 of about 1300 parameters. A parameter that is not in the
+The file holds 133 of about 1300 parameters. A parameter that is not in the
 file stays as it is on the FC. Thus start from a clean FC.
 
 1. Connect the FC with USB. No battery.
@@ -663,7 +664,7 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
 
 | Check | What it proves | Needs |
 | --- | --- | --- |
-| `lint` | The file parses, has no duplicate, holds the 22 project rules R01 to R22 (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
+| `lint` | The file parses, has no duplicate, holds the 25 project rules R01 to R25 (each names its contract clause), and has no calibration, tuning or simulator name | Python 3.10, nothing else |
 | `meta` | Each name is in ArduPilot's parameter metadata for Copter stable-4.7.0 (`apm.pdef.xml`), and each value is in the documented range, is a documented value, or sets only documented bits | The metadata file in `<repo>/_local/ardupilot-pdef/` (git-excluded); `--download` gets it from `autotest.ardupilot.org` |
 | `sitl` | The pinned SITL starts with the file as a defaults file, and each parameter reads back with the file's value | Linux x86-64: `v2/docker/sitl/run.sh shell -c "python deploy/fc/check_params.py sitl"` |
 
@@ -723,6 +724,21 @@ Results on 2026-11-29, after the two-stage stop lines (B-D12, section 12):
 - `sitl`, pinned ArduCopter 4.7.0: 130 parameters read back equal, 0
   differ. 2 are not in SITL: `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`. SITL sent
   its whole table (1375 parameters).
+
+Results on 2026-11-29, after the review of PR #17 (contract B-F86):
+
+- `lint`: 133 parameters, 25 rules, 0 failed. R23 holds `RC_OPTIONS` at
+  8736, R24 holds `FENCE_OPTIONS` in the file with bit 0 clear, and R25
+  refuses an RC option on a channel that the channel plan does not use (1
+  to 4 and 9 to 16). The files that the review saw pass now fail:
+  `RC_OPTIONS` 8737, 8864 and 8740 fail R23, a file with no `FENCE_OPTIONS`
+  line or with `FENCE_OPTIONS` 1 fails R24, and `RC9_OPTION` 32, 4, 46 and
+  56 fail R25.
+- `meta`, stable-4.7.0 (the same file hash): 133 names found, 0 failed. 57
+  values checked against a range, 51 against a value list, 17 against a bit
+  list, 8 by name only. The same check against stable-4.7.1: 0 failed.
+- `sitl`, pinned ArduCopter 4.7.0: 131 parameters read back equal, 0
+  differ. 2 are not in SITL: `BRD_ALT_CONFIG`, `BRD_SER1_RTSCTS`.
 
 What these checks do not prove: that a value is right for this vehicle.
 SITL accepts a value that is out of range, and the metadata file lists some
@@ -1143,7 +1159,7 @@ the FC reads the new value. The time of the radio link comes on top
 | Restart of the transmitter in flight | Channel 5 comes back as it was (high). Channel 7 comes back as it was | Channel 5 low in the first frame back stops the motors after 0.3 s. Channel 7 low after high ends the landing |
 | Link loss | The receiver sends nothing to the FC (no frames). It must not send channel 5 low, channel 7 high, or the last values with a "good" flag | The FC then makes its own radio failsafe: RTL, or the landing continues. With "channel 5 low on link loss" each link loss would be a fall |
 | At the launch | Channel 7 low | The FC does not refuse a launch with channel 7 high: when the mode switch moves, it leaves LAND and can be armed (SITL). Then a press gives no stage 1 |
-| Other controls | No stick, trim, mix or second switch moves channel 5 or channel 7 | Lint rules R08 and R21 hold the FC side: one arm channel, one LAND channel |
+| Other controls | No stick, trim, mix or second switch moves channel 5 or channel 7 | Lint rules R08, R21 and R25 hold the FC side: one arm channel, one LAND channel, no FC function on a spare channel |
 
 The rows "power-on" and "restart in flight" ask for opposite things on
 channel 5, and a transmitter cannot know whether the vehicle is in flight.
@@ -1354,7 +1370,7 @@ Measured.
 | 14 | The low-battery failsafe (action RTL) starts 5.8 s after stage 1 | The landing continues: `Battery Failsafe - Continuing Landing`. With `FS_OPTIONS` 16 the FC went to RTL | Not tested here | SITL, 2 runs with 24, 2 runs with 16 |
 | 15 | The GPS stops 2 s after stage 1 | `EKF Failsafe` 8 s later. The landing continues with no position hold. The vehicle moved 2.8 m sideways (0.75 m/s at most) with no wind. The pilot steers | Not tested here | SITL, 2 runs |
 | 16 | The GPS stops in a GUIDED hover, no stage 1 | The FC lands by itself 8.1 s later (`EKF Failsafe: changed to Land Mode`). Stage 1 after that changes nothing | Works: stop after 0.28 to 0.32 s (row 35) | SITL, 2 runs |
-| 17 | The landing crosses the FC fence (80 m from home; the pilot pushed the pitch stick) | The FC goes to RTL at once: `Circle fence breached`. Channel 7 is still high. After channel 7 low and high again the FC is in LAND, and it stays there (12 s seen) | Not tested here. It does not depend on the mode | SITL, 2 runs |
+| 17 | The landing crosses the FC fence (80 m from home; the pilot pushed the pitch stick) | The FC goes to RTL at once: `Circle fence breached`. Channel 7 is still high. After channel 7 low and high again the FC is in LAND, and it stays there (12 s seen) | Not tested here. It does not depend on the mode | SITL, 2 runs. A stage 1 that comes after the fence action: rows 68 and 69 |
 | 18 | Full throttle stick in the landing | No effect with `PILOT_THR_BHV` 0. With bit 1 set (value 2) the FC went to LOITER 0.44 s after the stick | Not tested here | SITL, 2 runs each |
 | 19 | Roll stick at 1800 us for 4 s in the landing | The vehicle moves at 0.76 m/s (2.9 m). It stops when the stick is back (0.04 m/s after 3 s). The descent goes on | Not tested here | SITL, 2 runs |
 
@@ -1421,7 +1437,7 @@ pulse cost 0.1 s in GUIDED and no height (SITL, 2 runs each).
 | 55 | Channel 5 goes low by a fault, for 0.2 s or more | Not needed | It acts: the vehicle falls. Under 0.2 s nothing happens (row 39) | Row 39 |
 | 56 | The radio link is lost | A landing that runs continues. A new stage 1 cannot start: the FC flies RTL | Lost for the time of the loss (row 34) | Rows 13, 34, 37 |
 | 57 | The receiver sends wrong values on a link loss (channel 5 low, or the last values with a good flag) | A wrong high on channel 7 is a landing | A wrong low on channel 5 is a fall. Held values mean no radio failsafe | Bench only (12.7, step 12). B-F77 reads the ExpressLRS source as "no frames"; that is not Measured |
-| 58 | The FC loses power or restarts in flight | Lost | Lost. The motors have no command. What 4.7.0 does after a watchdog restart in flight was not checked | Not tested, not read |
+| 58 | The FC loses power or restarts in flight | Lost | Lost. The motors have no command while the FC is down. After its start the FC is disarmed. Option 165 sets the stop flag at each FC start, and the first read of a high channel 5 is taken with no action (4.7.0 source, `RC_Channel::init_aux` and `init_position_on_first_radio_read`; SITL at power-on, B-F56). So with the arm switch high the stop stays active, and no arm passes until channel 5 goes low one time. What 4.7.0 does after a watchdog restart in flight (it can keep the armed state) was not read | Not tested in flight. Source and B-F56 for the FC start. This row is still open |
 | 59 | The GPS or the position estimate is lost | Works: LAND needs no position (rows 10, 15) | Works (row 35) | Rows 10, 15, 16, 35 |
 | 60 | The battery is low or critical | Works. The low-battery failsafe (RTL) does not end a landing (row 14). The critical failsafe is a landing itself | Works | Row 14; critical: source only |
 | 61 | The fence is crossed in the landing | Lost: the FC goes to RTL (row 17) | Works | Row 17 |
@@ -1437,6 +1453,16 @@ to 67 are scratch series; they are not in the fixture.
 | 65 | The same, and the radio failsafe starts 3 s after the stop, with the vehicle on the ground; link back 4 s after the stop | Not used | **The motors start again**, 0.30 s after the link is back. The failsafe did not disarm: the FC had not taken the stopped vehicle for landed (`Radio Failsafe`, RTL). The motors ran for 11.4 s; the vehicle rose 0.5 m, came down, and the FC disarmed | SITL, 2 runs |
 | 66 | The same, link back 7 s after the stop (failsafe 0.5 s and 3 s after the stop) | Not used | The motors stay stopped. The FC disarmed 5.0 s after the stop, in the radio failsafe: the disarm time of the stop runs in a failsafe too. Channel 5 high after that does not arm (`Arm: RTL mode not armable`) | SITL, 2 runs each |
 | 67 | A LAND slot on the mode channel (`FLTMODE5` 9, scratch value): channel 6 to the slot and channel 7 high, 14, 60 and 160 ms apart, in both orders; then both back, in both orders | One mode change to LAND each time, 0.20 to 0.27 s after the first of the two channels. No other mode between. Back: one change to GUIDED. The FC saw the two changes 0 to 20, 40 to 60 and 140 to 160 ms apart | Not used | SITL, 2 runs each gap, speedup 1 |
+
+**Rows added after the review of PR #17 (B-F86).** A fence action first,
+then stage 1 while the vehicle is still outside the fence. The fence radius
+was 30 m in the scratch defaults. The pilot crossed the fence in ALT_HOLD
+with the pitch stick, because in GUIDED the FC stops at the fence by itself.
+
+| # | Case | Stage 1 | Stage 2 | Evidence |
+| --- | --- | --- | --- | --- |
+| 68 | The fence action (RTL) came first; stage 1 0.2 s later, 6 m outside the fence; `FENCE_OPTIONS` 0 (the baseline) | LAND 0.26 s after the FC read channel 7 (`Manual recovery started`). It stayed LAND (12 s seen), landed there, and the FC disarmed | Not used | SITL, 2 runs |
+| 69 | The same with `FENCE_OPTIONS` 1 (bit 0; not the baseline) | **Refused**, two times: `Mode change to Land failed: in fence recovery`. The mode stayed RTL | Works: stop 0.26 to 0.30 s after channel 5 low, in RTL | SITL, 2 runs; the reviewer's run gave the same |
 
 So a transmitter that restarts after stage 2 and comes back with channel 5
 high can start the motors of a vehicle that fell, if the link is back
@@ -1517,6 +1543,37 @@ changed copy of the file: with `FS_OPTIONS` 16 the FC said `GCS Failsafe`
 and not `Continuing Landing`, and with `RC7_OPTION` 0 the mode stayed
 GUIDED.
 
+**The slow tests after the review of PR #17 (B-F86).** The file has four
+slow SITL tests now. Each one plays the radio on SITL's RC input port, with
+the same baseline lines in the defaults file: the switch lines, the radio
+lines, `RC_OPTIONS`, the radio failsafe lines, the five companion-loss lines
+and `FENCE_OPTIONS`. Each bound on a time is on the FC's own clock (the
+`time_boot_ms` of `RC_CHANNELS` and the `time_usec` of `SERVO_OUTPUT_RAW`).
+Wall-clock waits are left only as guards against an FC that stopped.
+
+| Test | What it pins | Run time, 3 runs |
+| --- | --- | --- |
+| `test_bd10_sitl_arm_switch_gates_the_companion_arm_and_stops_the_motors_in_flight` | Stage 2, as before. It was on `RC_CHANNELS_OVERRIDE` without the companion-loss lines | 71.4 s each |
+| `test_bd12_sitl_stage1_lands_from_guided_and_the_landing_continues_without_the_companion` | Stage 1, as above | 65.3 s each |
+| `test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture[stage_1_then_stage_2]` | New. Press 1, then press 2: LAND after channel 7 goes high, motor outputs at the stop value after channel 5 goes low, and they stay there | 60.3 s each |
+| `test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture[tx_off_and_on_stage_1]` | New. Press 1, then the transmitter is off and on: the landing continues through the gap (`Radio Failsafe - Continuing Landing`), channel 5 high in the first frame back stops nothing, and the FC shows no mode but LAND | 62.4 s each |
+
+The new test reads its two series from the fixture by name and asserts what
+the FC does at each channel change of the series. It holds no time of the
+series, so a new press timing in the fixture does not break it. If a series
+loses its channel 7 change, its channel 5 change or its gap, the test fails
+and says which. Negative controls, each against a changed copy of the file
+(1 run each): with `RC7_OPTION` 0 the stage 1 test and both series fail;
+with `FS_OPTIONS` 16 the stage 1 test and the off-and-on series fail, and
+the two-press series passes; with `RC5_OPTION` 0 the stage 2 test and the
+two-press series fail. The slow test of B-D5 passes with the 133-line file
+(61.7 s).
+
+Debts that stay: the whole file is not the defaults file of a slow test
+(its battery, sensor and tuning lines change how SITL runs, section 10); a
+gap in a series is played as a radio failsafe by the throttle channel; and
+24 of the 26 series are still shown by scratch runs only (12.5).
+
 **The mission when the FC goes to LAND under it.** From the mission code
 (`mission.py`, contract section 4): in a flying state the mission sees a
 mode that is not GUIDED and goes to `ABORT` (T20, event `failsafe:mode`),
@@ -1561,7 +1618,9 @@ system 255 on SERIAL0, as in B-F46. Times are FC time, from `RC_CHANNELS`
 `test_f_emergency_stop.py` keeps one flight as a SITL test, with the arm
 that fc_link itself writes. It passed 2 times on 2026-11-28, and it failed
 1 time on purpose, with `RC5_OPTION` 0 in the file. With `RC7_OPTION` 18 in
-the file it passed again on 2026-11-29 (71 s).
+the file it passed again on 2026-11-29 (71 s). Since the review of PR #17
+this test plays the radio on the RC input port, with the companion-loss
+lines (see above).
 
 | Case | Result |
 | --- | --- |
@@ -1629,9 +1688,11 @@ the transmitter and the FC together, are in `v2/deploy/radio/README.md`
 section 8 (B-D13). The steps below are the FC's pass lines.
 
 1. Read the lines back: `RC5_OPTION` 165, `RC7_OPTION` 18, `DISARM_DELAY`
-   10, `FS_OPTIONS` 24, `PILOT_THR_BHV` 0. Then look at each `RCn_OPTION`
-   from 1 to 16: none is 31, 41, 153 or 154, and there is no second 165 and
-   no second 18.
+   10, `FS_OPTIONS` 24, `PILOT_THR_BHV` 0, `RC_OPTIONS` 8736,
+   `FENCE_OPTIONS` 0. Then look at each `RCn_OPTION` from 1 to 16: each is
+   0 but channel 5 (165) and channel 7 (18). The lint sees only the lines
+   of the file, so an old option on channels 1 to 4 or 9 to 16 of a used FC
+   shows only here.
 2. Radio Calibration screen: channel 5 shows about 1000 us at "disarmed"
    and about 2000 us at "armed". Channel 7 shows about 1000 us. No stick,
    trim or other switch moves channel 5 or channel 7.
@@ -1764,7 +1825,9 @@ must hold channel 7 high until the vehicle is on the ground.
    Cubie's software may stop a stage. With the bit set (`RC_OPTIONS` 8738)
    both stages acted against the override (SITL, 2 runs). The line is not
    in the baseline: it was an open question before B-D12 (B-F59), and it is
-   his to decide. Recommendation: set it.
+   his to decide. Recommendation: set it. Lint rule R23 holds `RC_OPTIONS`
+   at 8736 exactly (B-F86). With his yes, the line in the file and the
+   value in the rule change to 8738 in one commit.
 3. **`FS_OPTIONS` bit 3.** It is in the baseline now (24). Without it a
    stage 1 landing became RTL when the Cubie stopped, when the radio link
    was lost and when the low-battery failsafe started (rows 11, 13, 14).
