@@ -10,9 +10,9 @@ V-F6 airframe numbers. It was not loaded on the real flight controller (FC).
 
 | File | Content |
 | --- | --- |
-| `skyweave_cone_x.param` | 133 parameters, `NAME,VALUE`, in 15 groups |
+| `skyweave_cone_x.param` | 134 parameters, `NAME,VALUE`, in 15 groups |
 | `README.md` | This file: the reason and the source of each value |
-| `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back |
+| `check_params.py` | The checks: project rules, ArduPilot metadata, SITL read-back, read-only read-back of a real FC |
 
 Read section 2 before you connect a battery.
 
@@ -694,7 +694,8 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
 
 ## 10. Validation
 
-`check_params.py` has three checks. None of them talks to an FC.
+`check_params.py` has four checks. Three of them do not talk to an FC. The
+fourth, `fc`, reads a real FC and writes nothing to it (section 6, B-F96).
 
 | Check | What it proves | Needs |
 | --- | --- | --- |
