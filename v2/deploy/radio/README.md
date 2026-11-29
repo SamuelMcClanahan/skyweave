@@ -1,0 +1,751 @@
+# SkyWeave radio: the transmitter side of the emergency stop (contract B-D13)
+
+Decision B-D13 (Samuel, 2026-11-29): "One button pressed twice. Let's keep
+controller + radio options in code so we can pivot, but for now just
+Radiomaster pocket only."
+
+This folder holds what a transmitter must send, and one transmitter that is
+built to send it: the RadioMaster Pocket (EdgeTX, ExpressLRS).
+
+**Status. Read this first.**
+
+- The Pocket model file was **NOT loaded on a radio**.
+- It was **NOT run in the EdgeTX simulator** (EdgeTX Companion).
+- Every switch assignment, time and value is Provisional. Nothing is Measured.
+- The bench procedure of section 8 is the first evidence. Do it with the
+  propellers off before any flight with this model.
+- The choice of the physical button and switches is the owner's (section 11).
+
+| File | What it is |
+| --- | --- |
+| `channel_contract.yaml` | The single source: channel numbers, roles, values and times. Any transmitter must meet it |
+| `estop_reference.py` | Our model of the press logic, in Python. It is not EdgeTX. It runs on no transmitter. It writes the test fixture |
+| `pocket/model_skyweave_UNTESTED.yml` | The EdgeTX model file for the Pocket (EdgeTX 2.12.5) |
+| `pocket/SW-UNTEST.txt` | The checklist that the radio shows when the model starts |
+| `pocket/assignment.yaml` | Which Pocket control does what, and the logical switch numbers |
+| `pocket/edgetx_keys.json`, `pocket/edgetx_keys.py` | The key names and enum spellings of EdgeTX 2.12.5, taken from its source, and the script that takes them |
+| `../../tests/drone/test_f_radio_estop.py` | Fast tests: the contract against the FC file and the companion, the model's transitions and faults, the Pocket file against the contract |
+| `../../tests/drone/fixtures/f_radio_estop_sequences.json` | Channel series for 26 named press sequences, for FC-side SITL tests |
+
+A second transmitter gets its own folder beside `pocket/`. A variant that
+puts the press logic in the FC gets its own folder too. Both keep
+`channel_contract.yaml`, or change it with a decision row. No file moves.
+
+## 1. The two stages
+
+| Stage | What the pilot does | What the transmitter sends | What the FC does (B-D12, B-D10) |
+| --- | --- | --- | --- |
+| 1 | Press the stop button one time | Channel 7 high, latched | LAND mode: the vehicle lands where it is |
+| 2 | After 2 s: press again and hold for 0.5 s | Channel 5 low, latched | The motors stop. The vehicle falls. The FC disarms 5 s later |
+| 2, direct | Arm switch low, at any time | Channel 5 low | The same. This path does not pass through the press logic |
+
+The mode switch stays the normal abort (RTL). Stage 2 is the last resort.
+
+## 2. The channel contract
+
+Values are microseconds at the FC (`RC_CHANNELS`). "Low" is 1000, "centre"
+is 1500, "high" is 2000. EdgeTX sends -100 %, 0 % and +100 % (988, 1500 and
+2012 us). ExpressLRS carries a switch channel as a position and the receiver
+puts out 1000, 1500 and 2000 us ("Wide" mode: 1507 us for the centre).
+
+| Channel | Role | Low | Centre | High | FC parameter |
+| --- | --- | --- | --- | --- | --- |
+| 1 to 4 | Roll, pitch, throttle, yaw | Sticks | | | `RCMAP_*` 1, 2, 3, 4 |
+| 5 | Arm switch and stage 2 | Motors stopped, no arming | Not used | Armed, or may arm | `RC5_OPTION` 165 |
+| 6 | Flight mode | ALT_HOLD | GUIDED | RTL | `FLTMODE_CH` 6 |
+| 7 | Stage 1 | No request | Not used | LAND | `RC7_OPTION` 18 |
+| 8 | Approve | Rest | Not used | Approve | `RC8_OPTION` 0. The companion reads it at 1700 us ([F7]) |
+
+Rules for any transmitter:
+
+1. **Channel 5** is high only when the arm switch is high AND stage 2 is not
+   latched. The arm switch low gives channel 5 low at once, whatever the
+   press logic holds.
+2. **Channel 7** goes high with the first press of the stop button and stays
+   high while stage 1 is latched.
+3. **Channel 6** is the mode switch alone. The stop logic never moves it
+   (section 3.6 says why).
+4. **Channel 8** is the approve switch alone.
+5. A latch does not release when the button is released, when another
+   control moves, or when the transmitter restarts later than 5 s after
+   the latch changed.
+6. A value stays inside its tolerance: 30 us for low and high, 8 us for the
+   centre. ArduCopter reads an option channel as low below 1200 us and as
+   high above 1800 us. It reads GUIDED only from 1491 to 1620 us.
+7. On a link loss the receiver sends nothing to the FC. It must not send
+   channel 5 low (B-F46).
+
+Times (all Provisional; `stop_logic` in the contract file):
+
+| Name | Value | Meaning |
+| --- | --- | --- |
+| `press_min_s` | 0.02 s | The shortest press that must latch stage 1 |
+| `stage_1_latency_max_s` | 0.15 s | Press to a latched stage 1 at the transmitter. Channel 7 is high with the press itself |
+| `stage_2_lockout_s` | 2.0 s | The button cannot give stage 2 before stage 1 is this old |
+| `stage_2_hold_s` | 0.5 s | Press 2 must be held this long |
+| `stage_2_latency_max_s` | 0.75 s | Start of a valid press 2 to channel 5 low |
+| `reset_hold_s` | 6.0 s | Arm switch low, throttle low and button up, for this long, clears the latches |
+| `latch_save_delay_s` | 5.0 s | A latch that is older than this survives a restart of the transmitter |
+| `button_stuck_warn_s` | 5.0 s | The transmitter warns when the button is down this long |
+
+## 3. The press logic as a state machine
+
+### 3.1 States, inputs, outputs
+
+Inputs: the stop button (down or up), the arm switch (low or high), the
+throttle stick, and power-on. Outputs: channel 5, channel 7 and the
+announcement.
+
+| State | Channel 7 | Channel 5 | Announcement |
+| --- | --- | --- | --- |
+| IDLE | Low. High while the button is down | The arm switch | None |
+| STAGE 1 (latched) | High | The arm switch | Voice "landing", tone, haptic, each 10 s |
+| STAGE 2 (latched; stage 1 stays latched) | High | Low | Voice "motor off", siren tone, haptic, each 5 s |
+
+| From | Event | To |
+| --- | --- | --- |
+| IDLE | The button goes down (a press of 0.02 s or more) | STAGE 1 |
+| IDLE | Power-on with the button down | STAGE 1 |
+| STAGE 1 | A new press that reaches 0.5 s of hold, 2.0 s or more after stage 1 was latched | STAGE 2 |
+| STAGE 1 | Any press that reaches 0.5 s inside the 2.0 s, or is shorter than 0.5 s | STAGE 1 |
+| STAGE 1 | The first press stays down, for any time | STAGE 1 |
+| STAGE 1, STAGE 2 | Arm switch low AND throttle below -90 % AND button up, all for 6.0 s | IDLE |
+| STAGE 1, STAGE 2 | Button released, mode switch moved, arm switch moved for less than 6.0 s | No change |
+| Any | Power-on, later than 5 s after the last latch change | The state before the power loss |
+| Any | The pilot switches the transmitter off and on | The state before |
+| STAGE 1 or 2 | Power loss sooner than 5 s after the latch change | The state before that change (section 3.5) |
+
+The arm switch is not in this table. It acts on channel 5 directly in every
+state.
+
+### 3.2 Press 1: fast
+
+Press 1 acts on the press, not on the release, and it needs no hold time.
+Channel 7 is high in the next frame. The cost of an accidental touch is a
+landing, which is the safe result. A press as short as 0.02 s latches: the
+model stretches each press to a 0.3 s pulse, because EdgeTX reads a latch
+input only each 0.1 s (section 5.2).
+
+Time from the press to the FC's LAND mode, from documents and SITL, not
+Measured: the transmitter 0.01 s or less; the ExpressLRS link 0.014 to
+0.16 s for channel 7 (section 9.3); the FC 0.2 to 0.3 s (it waits for a
+stable switch for 0.2 s, B-F56). Together about 0.25 to 0.5 s.
+
+### 3.3 Press 2: deliberate
+
+The failure to prevent: a panic double tap, or switch bounce, turns a
+landing into a fall. Three rules prevent it:
+
+1. **A new press.** Stage 2 needs a press that begins after press 1 was
+   released. A first press that stays down gives stage 1 only, for any time.
+   A stuck button can never give stage 2.
+2. **A hold time, 0.5 s.** A tap is shorter than 0.3 s. Taps and bounce never
+   reach 0.5 s, however many there are.
+3. **A lockout, 2.0 s.** The hold of press 2 must end 2.0 s or more after
+   stage 1 was latched. A pilot who presses hard two times in the first
+   second gets a landing. The voice says "landing" inside the lockout, so
+   the pilot knows the state before the button can stop the motors.
+
+A press that reaches its hold time inside the lockout is used up. It gives
+nothing, also when it stays down past the lockout. Release and press again.
+
+Cost in reaction time: the button gives stage 2 at the earliest 2.1 to 2.2 s
+after press 1 (with a press 2 that starts 1.4 to 1.5 s after press 1 and is
+held). When the lockout is over, channel 5 goes low 0.6 to 0.75 s after the
+start of press 2. The FC adds 0.2 to 0.3 s. This is slow on purpose, because
+the fast path exists: **the arm switch gives stage 2 at once, at any time.**
+
+Option not chosen: a lockout with no hold time. A third panic tap after
+2.0 s would stop the motors. Option not chosen: a hold time with no lockout.
+Two long presses in the first second would stop the motors.
+
+### 3.4 The arm switch: a direct path
+
+Channel 5 has one source that can make it high: the physical arm switch.
+The stage 2 latch can only replace the value with "low". So:
+
+- If the press logic is wrong or stuck, the arm switch still stops the
+  motors.
+- No fault of the press logic can arm the vehicle or start the motors.
+
+Channel 7 also has a direct path: it is high while the button is down, with
+no logical switch in that path. If the latch fails, holding the button
+still lands the vehicle (the FC needs the channel high for 0.2 s).
+
+### 3.5 Power-on, model load, and a transmitter that restarts in flight
+
+At power-on the state is IDLE and channel 5 is the arm switch. With the
+switch low, channel 5 is low and the FC is disarmed until the pilot arms.
+
+The model does **not** force channel 5 low at power-on. A transmitter that
+restarts in flight has the arm switch high. If it came back with channel 5
+low, the FC would stop the motors 0.3 s after the link returns (B-F59), and
+the vehicle would fall. A transmitter cannot know whether it restarted in
+flight. So the safe state after a restart is: **channel 5 follows the arm
+switch, and the latches are as they were.**
+
+The model produces that state:
+
+| Before the restart | During (no frames) | After the restart |
+| --- | --- | --- |
+| IDLE in flight | The FC flies RTL (radio failsafe) | IDLE, channel 5 high. The FC stays in RTL |
+| STAGE 1, latched for more than 5 s | The FC continues the landing (FC side, `FS_OPTIONS` bit 3) | STAGE 1, channel 7 high. The landing continues |
+| STAGE 2, latched for more than 5 s | The motors are stopped | STAGE 2, channel 5 low |
+| STAGE 1, latched for less than 5 s | The FC continues the landing | **IDLE, channel 7 low.** See below |
+
+How: the two latches are EdgeTX "sticky" switches with the "persist" option.
+EdgeTX writes their state into the model file on the SD card 5 s after a
+change, and at once when the pilot switches the radio off. At the next
+start it sets them again (section 5.2).
+
+**What cannot be guaranteed.** If the transmitter loses power or restarts
+by itself less than 5 s after press 1, the latch is not on the card. The
+transmitter comes back IDLE with channel 7 low. ArduCopter then leaves LAND
+and goes to the mode of the mode switch: GUIDED if the switch is at centre
+(section 9.4). The transmitter cannot close this case. What limits it:
+
+- A new press is press 1 again. It lands the vehicle. It does not stop the
+  motors.
+- No voice says "landing" after the restart, so the pilot can know.
+- The arm switch still gives stage 2.
+
+The FC-side SITL test must show what the vehicle does in this case
+(section 10, the sequence `tx_restart_stage_1_lost`).
+
+The same 5 s rule holds for stage 2: a restart sooner than 5 s after stage 2
+comes back with channel 5 high again, inside or after the FC's 5 s disarm
+time. This needs a transmitter fault in a 5 s window after a deliberate
+stage 2. It is logged, not built around.
+
+Two more limits, from the EdgeTX source:
+
+- After a restart by its watchdog, EdgeTX writes nothing to the SD card
+  until the next normal start. A latch that is set after such a restart is
+  not saved.
+- After a power loss the Pocket stays off until the pilot holds the power
+  button. It then starts in the normal way and shows the throttle warning
+  and the switch warning (the throttle is not low and the arm switch is
+  down). The pilot must skip each with a key. Moving the arm switch up to
+  satisfy the warning is a motor stop when the link returns.
+
+Power-on with the arm switch high on the ground: channel 5 is high from the
+first frame. EdgeTX shows a switch warning before it sends anything, but the
+pilot can skip it with a key. What the FC then does is an FC-side check
+(section 10).
+
+### 3.6 Options not chosen for the "latch lost" case
+
+**The logic also moves channel 6 while stage 1 is active.** Rejected.
+ArduCopter acts on the mode channel when its position changes: it sets the
+mode of the new position. So a move of channel 6 is a mode command that
+competes with LAND. The FC reads the mode channel in its fast loop and the
+option channels 10 times each second, both with a 0.2 s wait, and
+ExpressLRS sends channel 6 and channel 7 in different packets. Which one
+the FC takes last is a race. If the mode change comes last, the vehicle
+leaves LAND with channel 7 still high. And after a restart the override is
+lost together with the latch, so it does not help in the case it was meant
+for. Channel 6 stays the plain mode switch. That also keeps a second,
+independent control for the pilot.
+
+**A restart with the arm switch high comes back as STAGE 1.** Not built.
+It would cover the 5 s gap. But it changes RTL into a landing after every
+restart in normal flight, it leaves the pilot one press from stage 2 with
+no press made, and it adds logic that must be right at power-on. Logged as
+an option for the owner (section 11).
+
+**Channel 5 low after power-on until the arm switch was low one time.**
+Rejected. It is the usual ground protection, and in flight it is a fall
+(section 3.5).
+
+### 3.7 Reset: how the latches clear
+
+The latches clear when all three hold for 6.0 s: arm switch low, throttle
+stick below -90 %, button up. Nothing else clears them, except the EdgeTX
+menu "Reset flight" and a new model load (section 5.5).
+
+Why they cannot clear by accident in the air: the arm switch low is the
+motor stop itself. The reset time (6.0 s) is above the FC's disarm time
+after a stop (5.0 s, half of `DISARM_DELAY`). So a latch can clear only
+after the FC has disarmed, and a disarmed FC does not arm again in the air
+from the switch (B-F57; one case there is not tested). A fast test ties the
+6.0 s to `DISARM_DELAY` in the FC file.
+
+To fly again: arm switch low, throttle low, hands off the button, wait for
+the "tada" tone (6 s). Then follow the FC README, section 12.2.
+
+### 3.8 Feedback and pre-flight checks
+
+| Event | Voice | Tone | Haptic | Repeat |
+| --- | --- | --- | --- | --- |
+| STAGE 1 | "landing" (`landin.wav`) | Warning 1 | Pattern 1 | Each 10 s |
+| STAGE 2 | "motor off" (`motoff.wav`) | Siren | Pattern 3 | Each 5 s |
+| Button down for 5 s | None | Alarm | None | Each 3 s |
+| Latches cleared | None | Tada | None | One time |
+
+The tones are built into EdgeTX and need no file. The two voice files are
+in the standard EdgeTX English sound pack (`SOUNDS/en/`). The channel
+monitor shows the state too: channel 7 high is stage 1, channel 5 low with
+the arm switch high is stage 2.
+
+Pre-flight, at each model start, before the radio sends anything:
+
+- Throttle warning: the throttle must be low.
+- Switch warning: arm switch, mode switch and approve switch must be up
+  (low). EdgeTX cannot put a momentary button in this warning.
+- The checklist `SW-UNTEST.txt`, with boxes to tick.
+
+After the start:
+
+- A latch that was saved is set again. The voice says "landing" or "motor
+  off". The FC is then in LAND (not armable) or has the motor stop active.
+  The pilot cannot fly until the reset has run. With the switches at their
+  pre-flight positions the reset runs by itself after 6 s.
+- A button that is stuck down gives stage 1 at once, blocks the reset, and
+  gives the alarm tone after 5 s. The pilot cannot fly with it.
+
+## 4. The Pocket: controls and assignment
+
+Controls (sources in section 9.1):
+
+| EdgeTX name | Type | Where |
+| --- | --- | --- |
+| SA | 2 positions, stays ("self locking"), with an LED | Top, left shoulder, outer |
+| SB | 3 positions | Top, left shoulder, inner |
+| SC | 3 positions | Top, right shoulder, inner |
+| SD | 2 positions, stays, with an LED | Top, right shoulder, outer |
+| SE | Momentary push button | Back, under a shoulder, for an index finger. EdgeTX lists it on the left side. Not confirmed on a radio |
+| S1 | Dial (potentiometer) | Back, under the other shoulder |
+| Trims, SYS, RTN, PAGE, TELE, MDL, roller | Buttons on the front | Thumbs must leave the sticks to reach them |
+
+The fastest control with both thumbs on the sticks is SE: the index finger
+rests on it and squeezes. It is the only momentary button, and "one button
+pressed twice" needs a button. The shoulder switches are next: one finger
+move each.
+
+Proposed assignment (`pocket/assignment.yaml`):
+
+| Control | Job | Channel | Why |
+| --- | --- | --- | --- |
+| SE | Stop button | 7 (and 5 through the latch) | The only momentary button. Fastest to reach |
+| SD | Arm switch. Up is low | 5 | 2 positions and it stays, as B-D10 needs. It is on the other hand than SE (if SE is on the left): one hand or finger that fails does not take both stop paths. Its LED shows the position |
+| SC | Mode switch. Up ALT_HOLD, centre GUIDED, down RTL | 6 | 3 positions. Beside the arm switch: the RTL abort and the direct motor stop are on the same hand, the stop button on the other |
+| SA | Approve switch. Up is low | 8 | 2 positions. Far from the arm switch, so an approve is not mistaken for it |
+| SB, S1 | Not used | None | No mix line reads them |
+
+Known weak point: SA and SE are on the same side. A finger that goes for
+the approve switch can touch the stop button. The result is a landing.
+
+## 5. The Pocket model file, line by line
+
+`pocket/model_skyweave_UNTESTED.yml`, written for EdgeTX 2.12.5 (the latest
+stable release, 2026-10-17). The file holds no comments: the EdgeTX reader
+has no comment handling. The model name `SW-UNTEST` is the mark inside the
+file. Rename the model after the bench procedure has passed, and rename the
+checklist file with it.
+
+### 5.1 Header and settings
+
+| Key | Value | Meaning |
+| --- | --- | --- |
+| `semver` | 2.12.5 | The version the file is written for. EdgeTX does not read this key |
+| `header.name` | SW-UNTEST | Model name. The checklist file has the same name |
+| `header.modelId.0.val` | 0 | The ExpressLRS "Receiver" number (model match). Set it to the number of the vehicle's receiver (section 7) |
+| `noGlobalFunctions` | 1 | The radio's global functions do not act in this model. A global function could override a channel |
+| `disableThrottleWarning` | 0 | Throttle warning on |
+| `displayChecklist`, `checklistInteractive` | 1, 1 | Show `SW-UNTEST.txt` at model start; lines that begin with `=` are boxes to tick |
+| `thrTraceSrc` | Thr | The throttle warning watches the throttle stick |
+| `switchWarning` | SA up, SC up, SD up | The switch warning |
+| `jitterFilter` | OFF | ADC filter off, as ExpressLRS recommends with a flight controller |
+| `moduleData.0` | `TYPE_CROSSFIRE`, 16 channels | Internal ExpressLRS module (CRSF) |
+| `moduleData.0.mod.crsf.crsfArmingMode` | 0 | "Arm using CH5": ExpressLRS takes channel 5 from the mixer. With 1 ("Switch") it would take it from a switch, and stage 2 would not reach the FC |
+| `moduleData.1` | `TYPE_NONE` | No external module |
+| Other keys | 0 | EdgeTX defaults |
+
+### 5.2 Logical switches
+
+EdgeTX facts that the design uses (source: EdgeTX 2.12.5, `switches.cpp`,
+`mixer.cpp`, `storage.h`; section 9.2):
+
+- Plain logical switches are worked out in each mixer cycle (a few ms).
+- Sticky and Edge switches, and every delay and duration, move on a 0.1 s
+  tick. A sticky switch reads its inputs only on that tick. A press shorter
+  than 0.1 s between two ticks would be missed. So L1 stretches each press.
+- A sticky switch is set by a change of V1 from off to on, and cleared by a
+  change of V2 from off to on. A level does nothing.
+- "Duration" makes a switch true for that time from the moment its
+  condition becomes true, then false, also when the condition stays true.
+- "Delay" makes a switch true after its condition was true for that time
+  without a break.
+- An "AND switch" hides the output of an Edge or sticky switch but does not
+  stop its timing.
+- EdgeTX stores the state of every sticky switch in the model (`lsState`)
+  and writes the model file 5 s after the last change (Pocket: no backup
+  RAM). With `lsPersist` 1 it sets the switch from `lsState` when the model
+  loads.
+
+Positions: `SE2` is "SE down" (button pressed), `SD0` is "SD up" (arm
+switch low). `!` means "not". Times are in tenths of a second.
+
+| No. | Name in this document | Function | `def` | Options | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| L1 | Press | AND | `SE2,NONE` | duration 3 | One pulse of 0.2 to 0.3 s for each press, however short or long the press is |
+| L2 | Stage 1 | Sticky | `L1,L5` | persist | Set by a press. Cleared by the reset |
+| L3 | Window | AND | `L2,NONE` | delay 20 | Stage 1 has been latched for 2.0 s |
+| L4 | Press 2 | Edge | `SE2,5,<` | AND switch L3 | The button has been down for 0.5 s (`<` means: act at that moment, do not wait for the release). Visible only while L3 is true |
+| L5 | Reset | AND | `SD0,!SE2` | AND switch L7, delay 60 | Arm switch low and button up and throttle low, for 6.0 s |
+| L6 | Stage 2 | Sticky | `L4,L5` | persist | Set by press 2. Cleared by the reset |
+| L7 | Throttle low | a<x | `Thr,-90` | None | The throttle stick is below -90 % |
+| L8 | Landing | AND | `L2,!L6` | None | Stage 1 and not stage 2: for the "landing" voice |
+| L9 | Stuck | AND | `SE2,NONE` | delay 50 | The button has been down for 5.0 s |
+| L10 | Idle | AND | `!L2,!L6` | None | No latch: for the "tada" tone |
+
+`NONE` as the second input of an AND counts as true.
+
+### 5.3 Mixes
+
+EdgeTX works out the lines of a channel from top to bottom. A line with a
+switch that is off is skipped. A "Replace" line that is on throws away the
+result of the lines above it (source: `mixer.cpp`). `MAX` is a fixed
+source of +100 %.
+
+| Channel | Line | Source | Weight | Switch | Type | Meaning |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 to 4 | `Roll`, `Pitch`, `Thr`, `Yaw` | Inputs I0 to I3 (Ail, Ele, Thr, Rud) | 100 | None | Add | Sticks, order AETR |
+| 5 | `Arm` | SD | 100 | None | Add | SD up -100 % (low), SD down +100 % (high) |
+| 5 | `Stop2` | MAX | -100 | L6 | Replace | Stage 2: low, whatever the switch says |
+| 6 | `Mode` | SC | 100 | None | Add | Up -100 %, centre 0 %, down +100 % |
+| 7 | `NoLand` | MAX | -100 | None | Add | Rest: low |
+| 7 | `Button` | MAX | 100 | SE2 | Replace | High while the button is down. No logical switch |
+| 7 | `Press` | MAX | 100 | L1 | Replace | High during the press pulse: no gap between the button and the latch |
+| 7 | `Land` | MAX | 100 | L2 | Replace | High while stage 1 is latched |
+| 8 | `Apprv` | SA | 100 | None | Add | Up low, down high |
+
+No special function overrides a channel. Output limits are the defaults
+(-100 % to +100 %, centre 1500 us).
+
+### 5.4 Special functions
+
+| No. | Switch | Function | `def` | Meaning |
+| --- | --- | --- | --- | --- |
+| SF1 | L8 | Play Track | `landin,1,10` | Voice "landing", on, each 10 s |
+| SF2 | L8 | Play Sound | `Wrn1,1,10` | Tone |
+| SF3 | L8 | Haptic | `1,1,10` | Pattern 1 |
+| SF4 | L6 | Play Track | `motoff,1,5` | Voice "motor off", each 5 s |
+| SF5 | L6 | Play Sound | `Sirn,1,5` | Siren |
+| SF6 | L6 | Haptic | `3,1,5` | Pattern 3 |
+| SF7 | L9 | Play Sound | `Alrm,1,3` | Button stuck |
+| SF8 | L10 | Play Sound | `Tada,1,!1x` | Latches cleared. `!1x`: one time, and not at model start |
+
+### 5.5 What clears the latches besides the reset
+
+- The EdgeTX menu "Reset flight" (and "Reset all" of a special function)
+  sets every logical switch back. Do not use it in the air.
+- Loading a different model, and loading this model again.
+- Editing L2 or L6 on the radio.
+
+### 5.6 How far the file is validated
+
+Checked, by `test_f_radio_estop.py` (fast tier):
+
+- Every key of the file is a key of EdgeTX 2.12.5's model table for 128x64
+  radios, at the same place. Every enum value is spelled as in that table.
+  The table is `pocket/edgetx_keys.json`. `pocket/edgetx_keys.py` took it
+  from `yaml_datastructs_128x64.cpp` and `yaml_datastructs_funcs.cpp` of the
+  EdgeTX tag `v2.12.5` (commit `0ebe2e9`).
+- Each `def` string has the form that the EdgeTX reader takes for that
+  function, and each tone name is in EdgeTX's list.
+- The wiring: which switch sets and clears each latch, which lines write
+  channels 5 and 7, the times against the contract.
+- The file is plain YAML, in the layout of a model file from the EdgeTX SD
+  card templates (2 spaces, a list for mixes and inputs, numbered maps for
+  the rest).
+
+Not checked, and only a radio or the simulator can show it:
+
+- That the radio's own YAML reader takes the file as written.
+- That each `def` string means what section 5.2 says (the reader's result).
+- Which physical position EdgeTX calls "up" for SD, SC and SA, and that the
+  pressed button is `SE2`.
+- The real timing, the sounds, the haptic, the persist behaviour, the
+  start-up checks.
+- Everything behind the transmitter: ExpressLRS, the receiver, the FC.
+
+## 6. The pilot's procedure
+
+**Before power.** Transmitter on first. Arm switch (SD) up. Mode switch
+(SC) up. Approve switch (SA) up. Throttle low. Tick the checklist. Listen:
+no "landing" and no "motor off". If one of them plays, wait 6 s for the
+"tada" tone. Then connect the vehicle's battery (FC README, section 12.2).
+
+**Emergency.**
+
+1. Press the stop button (SE) one time. Let go. The voice says "landing".
+   The vehicle lands where it is. The sticks still move it sideways (FC
+   side: LAND mode).
+2. Only if the vehicle must come down now: wait until 2 s have passed, press
+   the button again and **hold it** until the siren sounds (0.5 s). The
+   motors stop. The vehicle falls.
+3. At any time, with no wait: arm switch (SD) up. The motors stop.
+
+**During stage 1.**
+
+- Do not press the button again unless the vehicle must fall.
+- Do not move the mode switch. A move makes the FC leave LAND for the new
+  mode, and the next button press is still press 2 (section 10, point 4).
+
+**After the landing.** Arm switch up. Throttle low. Wait for the "tada"
+tone (6 s).
+
+**If the transmitter restarts in flight.** Do not move the arm switch
+(B-F59). If it shows the throttle warning or the switch warning, press a key
+to skip it. Do not put the switches where the warning asks. Listen when it
+is back. "Landing" or "motor off": the state was kept. No voice: the
+transmitter is idle; if a landing was running, press the button again.
+
+**Do not** use "Reset flight" in the air. **Do not** fly this vehicle from
+a different model memory.
+
+## 7. How to load the model
+
+1. Check the EdgeTX version: SYS, then page to "Version". The file is
+   written for 2.12.5. A version before 2.12 is not known to keep sticky
+   switches over a restart (section 9.2).
+2. Make a backup of the SD card.
+3. Connect the Pocket by USB as storage. In `MODELS/`, find a free name
+   `modelNN.yml` (two digits). Copy `model_skyweave_UNTESTED.yml` there
+   under that name. EdgeTX lists every `model*.yml` file in the folder at
+   the next start.
+4. Copy `SW-UNTEST.txt` into `MODELS/`.
+5. Check that `SOUNDS/en/landin.wav` and `SOUNDS/en/motoff.wav` are on the
+   card (the EdgeTX English sound pack).
+6. Eject, restart, select the model `SW-UNTEST`.
+7. MDL, page "Setup": "Internal RF" must show CRSF. Set "Receiver" to the
+   number of the vehicle's receiver. "Arm using" must show "CH5".
+8. SYS, "ExpressLRS" tool: read the packet rate, the switch mode and "Model
+   Match". Recommended: 250 Hz, Hybrid or Wide, Model Match on with a number
+   that no other model uses. Then only this model can fly this vehicle.
+9. Do the bench procedure.
+
+An alternative with less risk for the format: load the file in EdgeTX
+Companion 2.12.5, look at it in the simulator, and write it to the radio
+from there.
+
+## 8. Bench procedure (propellers off)
+
+The propellers are off for every step. Mission Planner is on USB at the FC,
+with the "Radio Calibration" screen (the FC's RC input) and the Messages
+tab. On the radio, the channel monitor is the page after the main view.
+Write the result of each step down. A step passes only when every part of
+its pass line is seen. Each step that fails stops the procedure.
+
+Part A needs the transmitter only. Parts B and C need the vehicle's FC and
+receiver with power.
+
+### Part A: the transmitter alone
+
+| Step | Do | Pass line |
+| --- | --- | --- |
+| A1 | Find SE, SA, SB, SC, SD on the radio. In the hardware page (SYS, "Hardware"), move each one | SE shows as a momentary button, SA and SD with 2 positions, SB and SC with 3. Note on which side SE is |
+| A2 | SD up, SC up, SA up, throttle low. Select the model | No switch warning. No throttle warning. The checklist shows 5 boxes. After the ticks the main view shows. No voice plays in the next 15 s |
+| A3 | Switch the radio off. SD down. Switch on | The switch warning shows and names SD. It goes away when SD is up |
+| A4 | Throttle at centre, switch the radio off and on | The throttle warning shows |
+| A5 | Channel monitor. Move SD up and down | CH5 is -100 with SD up and +100 with SD down. No other channel moves |
+| A6 | Move SC through 3 positions | CH6 is -100, 0, +100 for up, centre, down. No other channel moves |
+| A7 | Move SA | CH8 is -100 up and +100 down. No other channel moves |
+| A8 | Leave everything alone for 10 s | CH7 is -100. CH5 does not change |
+| A9 | SD down. Press SE for a moment and let go | CH7 goes to +100 at once and stays. Voice "landing" within 1 s, with a tone and a vibration. CH5 stays +100 |
+| A10 | Wait. Count the repeats | "Landing" plays again each 10 s. CH7 stays +100 |
+| A11 | Reset: SD up, throttle low, wait | After 6 s (5.5 to 6.5 s by a stopwatch): CH7 goes to -100 and the "tada" tone plays. Not sooner |
+| A12 | SD down. Tap SE as short as you can, 10 times, one tap each try, with a reset between | CH7 latches at +100 on each of the 10 taps |
+| A13 | SD down. Tap SE two times fast. Wait 10 s | CH7 +100. CH5 stays +100. No siren |
+| A14 | Reset. SD down. Tap SE 6 times in 2 s. Wait 10 s | CH5 stays +100. No siren |
+| A15 | Reset. SD down. Press SE and keep it down for 10 s | CH7 +100. CH5 stays +100 the whole time. After 5 s the alarm tone plays each 3 s. No siren |
+| A16 | Reset. SD down. Tap SE. Inside 1 s press again and hold for 4 s | CH5 stays +100. No siren. (The press is used up) |
+| A17 | With stage 1 still set from A16: press SE and hold | After 0.5 to 0.8 s: CH5 goes to -100, the siren and "motor off" play, with a vibration. CH7 stays +100. Let go: CH5 stays -100 |
+| A18 | Reset. SD down. Tap SE. Wait 3 s. Tap SE for less than 0.3 s | CH5 stays +100. No siren |
+| A19 | Make stage 2 (tap, wait 3 s, hold). Then SD up for 2 s and down again | CH5 stays -100 the whole time |
+| A20 | Stage 2 set, SD down. Move SC and SA and the sticks | CH5 stays -100, CH7 stays +100. CH6 and CH8 follow their switches |
+| A21 | Stage 2 set. SD up, throttle at centre. Wait 10 s | No reset: CH7 stays +100, no "tada" |
+| A22 | Throttle low, SD up, hold SE down. Wait 10 s | No reset while SE is down |
+| A23 | Let go of SE, SD up, throttle low | "Tada" after 6 s. CH7 -100. Then SD down: CH5 +100 |
+| A24 | SD down. Tap SE (stage 1). Wait 10 s. Switch the radio off with the power button, and on. Skip the switch warning with a key | After the start: CH7 is +100 and "landing" plays. CH5 is +100 |
+| A25 | Reset. Tap SE, wait 3 s, hold SE (stage 2). Wait 10 s. Radio off and on, skip the warning | CH5 is -100 with SD down. "Motor off" plays |
+| A26 | Reset. SD down. Tap SE. Wait 10 s. Take one battery cell out for 5 s (a power loss, not a switch-off), put it back, start the radio | CH7 is +100 after the start. If the radio starts with no warnings, note it ("emergency mode") |
+| A27 | Reset. SD down. Tap SE and take the cell out inside 2 s. Start the radio | Expected: CH7 is -100 (the latch was not saved). Record what shows. This is the known gap of section 3.5 |
+| A28 | Radio off. Hold SE down. Switch on with SD up, keep SE down | After the start: CH7 +100, "landing". After 5 s the alarm tone. No reset while SE is down. No siren |
+| A29 | Radio off. SD down, SE up. Switch on, skip the switch warning | CH5 is +100 at once. CH7 is -100. (This is the state a restart in flight needs) |
+| A30 | With stage 1 set: long press on the main view, "Reset flight" | Record: the latches clear. This is expected. It is why the menu must not be used in the air |
+| A31 | Measure with a stopwatch, 5 times each: tap to "landing"; start of the hold to the siren | Record the times. Expected: under 1 s; 0.5 to 0.8 s |
+
+### Part B: the transmitter with the FC (propellers off, no motor power)
+
+| Step | Do | Pass line |
+| --- | --- | --- |
+| B1 | Read the FC parameters | `RC5_OPTION` 165, `RC7_OPTION` 18, `FLTMODE_CH` 6, `RC6_OPTION` 0, `RC8_OPTION` 0 |
+| B2 | Radio Calibration screen. SD up, down | Channel 5 reads 1000 and 2000 us, within 30 us |
+| B3 | SC up, centre, down | Channel 6 reads 1000, 1500 and 2000 us. The centre is between 1492 and 1508. The mode shows ALT_HOLD, GUIDED, RTL (GUIDED and RTL need a GPS position) |
+| B4 | SA up, down | Channel 8 reads 1000 and 2000 us. The companion records one approve for each move up to down (Cubie README, step 10) |
+| B5 | SD up. Tap SE | Channel 7 reads 2000 us and stays. The FC shows LAND within 1 s |
+| B6 | Reset on the transmitter | Channel 7 reads 1000 us. The FC shows the mode of the mode switch again |
+| B7 | Stage 1 set. Try to arm: SD down, then from Mission Planner | The FC refuses (LAND is not armable). Record the message |
+| B8 | SC up. SD down in ALT_HOLD: the FC arms (no motor power). Tap SE, wait 3 s, hold SE | At the tap: LAND. At the hold: channel 5 reads 1000 us with SD still down, and `Disarming motors` shows 5 s later or sooner |
+| B9 | Stage 2 set, SD down. Try to arm from Mission Planner | Refused: `Arm: Motors Emergency Stopped` |
+| B10 | Reset. Arm in ALT_HOLD. Switch the transmitter off | `Radio Failsafe`. Channel 5 on the screen does **not** go to 1000 us during the loss (B-F46). Record what each channel shows |
+| B11 | Switch the transmitter on again, SD down, skip the warning | `Radio Failsafe Cleared`. Channel 5 reads 2000 us. Record whether the FC arms or changes mode |
+| B12 | Disarmed, FC in ALT_HOLD, transmitter off. SD down. Transmitter on, skip the warning | Record whether the FC arms. If it arms: this is the ground hazard of section 3.5; tell the owner |
+| B13 | Stage 1 set for more than 10 s, FC in LAND. Take a battery cell out of the transmitter for 5 s, start it again | `Radio Failsafe`, then cleared. Channel 7 reads 2000 us after the return. The FC is in LAND the whole time (needs `FS_OPTIONS` bit 3 from the FC side) |
+| B14 | The same, but take the cell out inside 2 s after the tap | Record: channel 7 reads 1000 us after the return, and the mode the FC goes to. This is the known gap |
+| B15 | Stage 1 set, FC in LAND. Move SC to a different position | Record: the FC leaves LAND for the new mode, channel 7 still reads 2000 us (section 10, point 4) |
+| B16 | In the ExpressLRS tool: read the packet rate, switch mode, telemetry ratio, Model Match. Select a different model on the radio and try to move the FC's channels | Record the settings. With Model Match on, the other model moves nothing on the FC |
+
+### Part C: with motor power, propellers off (only if the owner chooses to)
+
+| Step | Do | Pass line |
+| --- | --- | --- |
+| C1 | Arm in ALT_HOLD, a little throttle so that the motors turn. Tap SE | The FC shows LAND. The motors keep turning. Film the radio and the motors together |
+| C2 | Wait 3 s, hold SE | The motors stop. Measure the time from the start of the hold to the stop on the film (expected 0.8 to 1.1 s) |
+| C3 | Reset. Arm, motors turning. SD up | The motors stop. Measure the time (expected 0.2 to 0.4 s) |
+| C4 | Arm, motors turning, tap SE. Measure from the tap to the FC's LAND message on the film | Record the time (expected 0.25 to 0.5 s) |
+
+## 9. Facts and sources
+
+"Source" means the file was read on 2026-11-29. "Unverified" means not
+confirmed from a document or a source file.
+
+### 9.1 RadioMaster Pocket
+
+| Fact | Source |
+| --- | --- |
+| Switches SA (self locking), SB, SC, SD (self locking) on the top; SE momentary and the S1 dial on the back; SYS, RTN, PAGE, TELE, MDL buttons, trims and the menu wheel on the front; a speaker | RadioMaster "POCKET Quick start guide", page 2, "Remote control overview" (PDF copy at xcopter.com) |
+| SA and SD have 2 positions, SB and SC have 3, SE is a toggle (momentary); one pot | EdgeTX 2.12.5 `radio/util/hw_defs/switch_config.py` and `pot_config.py`, entry `pocket` |
+| EdgeTX lists SA, SB, SE as "left side" and SD, SC as "right side" | The same file. The guide's drawing of the back is a mirror view. The side of SE on the radio: unverified |
+| SA and SD have LEDs that show the position | RadioMaster product page, radiomasterrc.com |
+| Internal ExpressLRS module, 2.4 GHz, 25 to 250 mW; the guide recommends 100 mW at 500 Hz | Quick start guide, page 3 |
+| 128x64 screen, 2 x 18650 cells, EdgeTX | Quick start guide, page 4 |
+| A vibration motor | EdgeTX builds the Pocket with haptic support (`targets/taranis/CMakeLists.txt`). The part itself: unverified |
+
+### 9.2 EdgeTX
+
+| Fact | Source |
+| --- | --- |
+| The latest stable release is 2.12.5, 2026-10-17. 3.0.0 is a release candidate | github.com/EdgeTX/edgetx/releases; tag list |
+| The Pocket is the target `PCBX7` with `RADIO_POCKET`, CPU STM32F407xE. It uses the 128x64 model table | `targets/taranis/CMakeLists.txt`, `storage/yaml/yaml_datastructs.cpp` |
+| A model is `MODELS/modelNN.yml` on the SD card. EdgeTX adds every such file it finds at start to its list | `storage/modelslist.cpp` (`loadYaml`), `storage/sdcard_yaml.cpp` |
+| Keys: `mixData`, `expoData`, `logicalSw`, `customFn`, `curves`, `switchWarning`, `disableThrottleWarning`, `displayChecklist`, `moduleData` (`failsafeMode`, `mod.crsf`) | `yaml_datastructs_128x64.cpp`; listed in `pocket/edgetx_keys.json` |
+| The reader has no comment handling. A file with no `checksum` line is read | `storage/yaml/yaml_parser.cpp`, `storage/sdcard_yaml.cpp` |
+| Logical switch functions: AND, OR, Edge (two times; `<` acts at the first time with no release), Timer, Sticky (V1 sets, V2 clears, "Persist" option), "AND switch", "Delay", "Duration" | EdgeTX manual, "Logical Switches" (manual.edgetx.org, B&W radios); `switches.cpp` |
+| Sticky, Edge, delay and duration move on a 0.1 s tick. Plain switches are worked out in each mixer cycle | `mixer.cpp` (`doMixerPeriodicUpdates`), `switches.cpp` (`logicalSwitchesTimerTick`, `getLogicalSwitch`) |
+| A mix line with "Replace" replaces what the lines above made. Lines run top to bottom. A line whose switch is off is skipped | EdgeTX manual, "Mixes"; `mixer.cpp` |
+| At power-on and at a model load every logical switch starts false. Then sticky switches with "persist" are set from the saved state | `edgetx.cpp` (`flightReset`), `storage/storage_common.cpp` (`postModelLoad`), `switches.cpp` (`logicalSwitchesInit`) |
+| The saved state reaches the SD card 5 s after the last change on the Pocket, and at a normal switch-off | `storage/storage.h` (`WRITE_DELAY_10MS` 500 for `PCBTARANIS`; the Pocket has no `RTC_BACKUP_RAM`), `edgetx.cpp` (`edgeTxClose`) |
+| At a normal start the radio checks throttle, switches and the checklist first. It starts to send after them. A key skips the throttle and the switch warning | `edgetx.cpp` (`edgeTxInit`: `checkAll` before `pulsesStart`; `checkThrottleStick`) |
+| After a restart by the watchdog ("emergency mode") the radio skips the splash and the checks and sends at once | `edgetx.cpp`, `hal/abnormal_reboot.h` |
+| A momentary switch cannot be in the switch warning | `myeeprom.h` (`SWITCH_WARNING_ALLOWED`) |
+| The checklist is `MODELS/<model name>.txt`. With "interactive", lines that begin with `=` are boxes | EdgeTX manual, "Model Setup"; `gui/common/stdlcd/view_text.cpp` |
+| Special function repeat: one time, one time but not at start, or each N seconds | EdgeTX manual, "Special Functions"; `yaml_datastructs_funcs.cpp` |
+| "Arm using CH5" or "Switch" for a CRSF module | `pulses/crossfire.cpp`, `dataconstants.h`; ExpressLRS "Radio Preparation" |
+| The voice files `landin.wav`, `motoff.wav` are in the English pack | github.com/EdgeTX/edgetx-sdcard-sounds, `voices/en-US.csv` |
+| Whether a version before 2.12 has the sticky "persist" option | Unverified. Only 2.12.5 was read |
+
+### 9.3 ExpressLRS
+
+| Fact | Source |
+| --- | --- |
+| Channel 5 (AUX1) is the arm channel: 1 bit, sent in every packet, about 1000 us disarmed and about 2000 us armed | expresslrs.org, "Switch Modes" |
+| The bit is 1 above 1500 us. The receiver puts out 1000 or 2000 us | ExpressLRS source (master `d633a05`, 2026-11-26; release 4.1.0), `src/include/crsf_protocol.h` |
+| Hybrid: channels 6 to 11 have 2, 3 or 6 positions (3 bits), channel 12 has 16. One of these channels goes in each packet, in turn (7 slots) | "Switch Modes" |
+| Wide: channels 6 to 12 have 64 positions (128 on some version 3 settings), in turn (8 slots) | "Switch Modes" |
+| A centred 3-position switch arrives as 1500 us in Hybrid and as 1507 us in Wide | Worked out from `crsf_protocol.h` (`CRSF_to_N`, `N_to_CRSF`). Not seen on a receiver |
+| Update time of channel 5: one packet (2 ms at 500 Hz, 4 ms at 250 Hz, 6.7 ms at 150 Hz, 20 ms at 50 Hz). Channels 6 to 8: 7 packets in Hybrid (14, 28, 47, 140 ms) and 8 in Wide (16, 32, 53, 160 ms) | Worked out from "Switch Modes" (rate divided by slots). Not Measured |
+| With the arm channel high: dynamic power is fully on, race telemetry mode stops telemetry, and the buttons and joystick of an external module, "Bump to Share" and VTX admin are off. The switch mode can change only when disarmed and with no receiver connected. The page names no other change of telemetry or power with channel 5 low | "Switch Modes" |
+| Version 4: "Arm using CH5" is the default. With "Arm using Switch" channel 5 comes from a switch, not from the mixer | expresslrs.org, "Radio Preparation" |
+| On a link loss the receiver sends no channel frames on CRSF. It sends a frame only when a packet came | ExpressLRS source, `src/src/rx-serial/SerialCRSF.cpp`, `devSerialIO.cpp`. The ExpressLRS documents do not say it |
+| Model Match: with a mismatch the link connects but the receiver sends nothing to the FC | expresslrs.org, "Model Config Matching" |
+| ADC filter off for a flight controller | "Radio Preparation" |
+
+What ArduPilot needs: `FS_THR_ENABLE` 1 and "no signal" from the receiver.
+The FC then sees the loss after `RC_FS_TIMEOUT` (1.0 s) with no frames, and
+does not see channel 5 go low (ardupilot.org, "Radio Failsafe"; B-F46). The
+FC file has both lines.
+
+### 9.4 ArduCopter 4.7.0 (source, tag `Copter-4.7.0`)
+
+| Fact | Source |
+| --- | --- |
+| An option channel is low below 1200 us and high above 1800 us | `RC_Channel.h` |
+| A switch must be stable for 0.2 s before the FC acts. Option channels are read 10 times each second, in channel order; the mode channel in the 250 Hz loop | `RC_Channel.cpp` (`SWITCH_DEBOUNCE_TIME_MS`), `Copter.cpp` |
+| Option 18 high sets LAND. When the channel leaves high, the FC goes to the mode of the mode switch, but only if the mode is still LAND | `RC_Channel_Copter.cpp` (`do_aux_function_change_mode`); ardupilot.org, "Auxiliary Functions" |
+| The mode channel acts when its position changes | `RC_Channel.cpp` (`read_mode_switch`) |
+| LAND is not armable | `mode.h` (`ModeLand::allows_arming`) |
+| At the first radio read after the FC starts, the arm switch position is taken with no action | `RC_Channel.cpp` (`init_position_on_first_radio_read`); B-F56 |
+| After a radio failsafe clears, the FC keeps the failsafe mode. The pilot must move the mode switch to get the mode back | ardupilot.org, "Radio Failsafe" |
+
+## 10. What this design needs from the FC side
+
+Each point is for the FC-side SITL work (B-D12). The fixture
+`f_radio_estop_sequences.json` holds the channel series. Play them on
+SITL's RC input port, not by RC override (B-F59).
+
+1. **Stage 1 and stage 2 from each mode.** `stage_1_press`,
+   `stage_1_then_stage_2`, `arm_switch_stop`, `stage_1_then_arm_switch`.
+2. **A short press.** `stage_1_short_tap`: channel 7 is high from the tap
+   on, with no gap. The FC must reach LAND.
+3. **A transmitter restart.** `tx_restart_idle`, `tx_restart_stage_1_kept`,
+   `tx_restart_stage_1_lost`, `tx_restart_stage_2_kept`,
+   `tx_off_and_on_stage_1`. Frames stop for 4 s and return. Needed: the FC
+   continues a landing through the radio failsafe; channel 5 high in the
+   first frame after the return does not stop or arm anything; with channel
+   7 low after the return (`..._lost`) the FC leaves LAND for the mode of
+   the mode switch. Record what the vehicle and the mission then do. The
+   4 s is a guess: the real restart time is a bench value.
+4. **The mode switch moves in stage 1.** `mode_switch_moved_in_stage_1`.
+   From the source: the FC leaves LAND, channel 7 stays high, and LAND does
+   not come back. The pilot's next press is press 2. Needed: the SITL
+   result, and a decision (a pilot rule as in section 6, or an FC-side
+   answer).
+5. **Power-on with the arm switch high.** `power_on_arm_high` with a
+   disarmed FC that had a link before. From the source, a channel 5 that
+   comes back high is a low-to-high change, and the FC may arm in ALT_HOLD.
+6. **After the landing.** Channel 7 stays high until the reset. LAND is not
+   armable, so the pilot must reset before the next arm. At the reset
+   channel 7 goes low with the arm switch low: the FC must go to the mode
+   of the mode switch and stay disarmed. `reset_on_the_ground`,
+   `ground_button_test`.
+7. **Saved latches at power-on.** `power_on_latches_saved`: channel 7 high
+   and channel 5 low from the first frame, on a disarmed FC.
+8. **Stage 2 inside LAND, and the reset 6 s later.**
+   `reset_on_the_ground`: the reset comes after the FC's 5 s disarm. The
+   tie to `DISARM_DELAY` is a fast test here; a change of `DISARM_DELAY`
+   must change `reset_hold_s`.
+9. **The values.** The FC will see 1000, 1500 (or 1507) and 2000 us, not
+   988 and 2012.
+10. **The merge.** `test_bd13_channel_7_is_the_land_switch_in_the_fc_baseline`
+    is marked as an expected failure on this branch, because the FC file
+    here still holds `RC7_OPTION` 0. After the merge with the FC-side
+    branch the mark must go.
+
+## 11. Open points for the owner
+
+1. **The controls.** Proposal: SE stop button, SD arm, SC mode, SA approve,
+   SB not used. Confirm, or name others. Check on which side SE is.
+2. **The press timing.** Lockout 2.0 s, hold 0.5 s, reset 6.0 s. A shorter
+   lockout makes the button's stage 2 faster and a panic fall more likely.
+3. **The EdgeTX version on the Pocket.** The file is for 2.12.5.
+4. **ExpressLRS settings.** Version, packet rate, switch mode, "Arm using",
+   Model Match. Proposal: 250 Hz, Hybrid or Wide, "Arm using CH5", Model
+   Match on.
+5. **The mode switch in stage 1.** Proposal: it stays free, with the pilot
+   rule of section 6.
+6. **A restart with the arm switch high.** Proposal: as built (idle, plus
+   saved latches). The option of section 3.6 covers the 5 s gap at a cost.
+
+## 12. Checks
+
+From `v2/`, through the wrapper:
+
+    /home/user/swrun fast uv run pytest tests/drone/test_f_radio_estop.py -q
+    /home/user/swrun fast uv run python deploy/radio/estop_reference.py check
+
+The second command fails when the fixture is not what the model writes for
+the present contract. `estop_reference.py write` writes it again. The model
+has no random input, so it takes no seed.
