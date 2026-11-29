@@ -1205,15 +1205,23 @@ GUIDED, the mode stays ALT_HOLD, and the arm switch arms the vehicle.
 4. Prime the trial on the page.
 5. Mode switch to GUIDED (centre). The mission arms and takes off.
 
-Decision B-D11 (branch `claude/b-d11-arm-again-in-launch`, not merged into
-this branch) changes this: the mission asks for the arm again while it
-waits in `LAUNCH`. With B-D11 the arm switch may be the last step: prime,
-mode switch to GUIDED, then arm switch high. Until B-D11 is merged, use the
-five steps above and not these orders:
+Decision B-D11 (in `main` since PR #16) adds a second order. The mission
+asks for the arm again while it waits in `LAUNCH`: one request each second,
+for 15 s after the mode switch move (`launch_arm_window_ms`, [M12]). So the
+arm switch can be the last step: prime, mode switch to GUIDED, then arm
+switch high inside 15 s. That order flew in 2 scratch runs on SITL with the
+lines of B-D10 (contract finding B-F64). It did not fly with `RC7_OPTION`
+18 and `FS_OPTIONS` 24 in the file. The five steps above stay correct.
 
 | Order | What happens |
 | --- | --- |
-| Arm switch low, then the mode switch into GUIDED | The mission goes to `LAUNCH` and asks for the arm one time. The FC refuses it. The mission does not ask again and stays in `LAUNCH` (E1-F11). Switch high after that does not arm the FC. B-D11 is the answer to this row |
+| Prime, mode switch into GUIDED, arm switch high inside 15 s | The FC refuses each request while the switch is low. After the switch is high the mission arms and takes off by itself. B-F64, 2 runs: switch high 2.9 s after the mode switch; the request 0.1 s later was still refused; the request 1 s after that was accepted |
+| Arm switch low, mode switch into GUIDED, and the switch stays low for 15 s | 16 requests, all refused. The mission logs `launch_arm:expired`, stops asking, and stays in `LAUNCH` (B-F64, 1 run). Switch high after that does not arm the FC. Mode switch out of GUIDED, then prime again |
+
+Do not use these two orders:
+
+| Order | What happens |
+| --- | --- |
 | Arm switch high in ALT_HOLD, then prime | The FC is armed, so the page refuses the prime (`rejected_state`, T01) |
 | Prime, then arm switch high in ALT_HOLD, then the mode switch into GUIDED | The FC is armed on the ground. The mission waits (T03 needs a disarmed vehicle). After 10 s the FC disarms. Then the mission arms and takes off by itself, with no new action from the pilot |
 
@@ -1744,7 +1752,8 @@ must hold channel 7 high until the vehicle is on the ground.
 9. **The landing is slow.** 0.5 m/s from 10 m: 20 s (SITL). Faster values
    exist (`LAND_ALT_LOW_M`, `LAND_SPD_MS`). They are flight-test choices.
 10. **The launch order for an autonomous flight** (12.3). Decision B-D11
-    changes it; it is not merged into this branch.
+    is in `main`: the arm switch can be the last step, inside 15 s. That
+    order did not fly with the whole baseline of this section.
 11. **Channel 7 is free of the old stop.** B-F46 named `RC7_OPTION` 81
     (Disarm) as a second choice for channel 7. Channel 7 is now the LAND
     switch.

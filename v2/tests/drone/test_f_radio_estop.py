@@ -151,12 +151,6 @@ def test_bd13_contract_matches_the_fc_baseline_and_the_companion() -> None:
     assert _not_channel_7(problems) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="This branch starts at 6ecc822, where the FC file still holds RC7_OPTION 0. "
-    "The FC-side branch of B-D12 sets 18. After the two branches are merged this test "
-    "passes: remove this mark then.",
-)
 def test_bd13_channel_7_is_the_land_switch_in_the_fc_baseline() -> None:
     """B-D13, B-D12: the FC file gives channel 7 the option the contract names (18, LAND)."""
     problems = channel_plan_problems(CONTRACT, _baseline(), LinkConfig())
@@ -166,8 +160,8 @@ def test_bd13_channel_7_is_the_land_switch_in_the_fc_baseline() -> None:
 @pytest.mark.parametrize(
     ("name", "value", "holds"),
     [
-        ("RC7_OPTION", 18, True),  # what the FC-side branch sets
-        ("RC7_OPTION", 0, False),  # the value at 6ecc822
+        ("RC7_OPTION", 18, True),  # the baseline value (B-D12)
+        ("RC7_OPTION", 0, False),  # the value before B-D12
         ("RC7_OPTION", 31, False),  # Motor Emergency Stop: the stop of before B-D10
         ("RC5_OPTION", 153, False),  # ArmDisarm: arms, but does not stop the motors in the air
         ("RC5_OPTION", 0, False),
