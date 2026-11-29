@@ -1,6 +1,6 @@
-"""F series: the pilot's emergency stop in two stages (decisions B-D10, B-D12, B-D13 and
-B-D14, DRONE_CONTRACTS_D0.md §11.4; findings B-F46, B-F55 to B-F59, B-F65 to B-F74, B-F86
-and B-F90).
+"""F series: the pilot's emergency stop in two stages (decisions B-D10, B-D12 to B-D15,
+DRONE_CONTRACTS_D0.md §11.4; findings B-F46, B-F55 to B-F59, B-F65 to B-F74, B-F86, B-F90
+and B-F91).
 
 The setting lives in the FC parameter baseline (``v2/deploy/fc/skyweave_cone_x.param``).
 Stage 1 (B-D12): ``RC7_OPTION 18`` (LAND Mode), with ``FS_OPTIONS 24`` and
@@ -9,8 +9,9 @@ Stage 1 (B-D12): ``RC7_OPTION 18`` (LAND Mode), with ``FS_OPTIONS 24`` and
 Nothing in fc_link changes, and nothing here writes a parameter: the SITL tests give the
 lines to SITL in its launch defaults file ([F1]).
 
-Fast tier: lint rules R07, R08, R11 and R21 to R25 of ``check_params.py`` discriminate.
-R23 holds ``RC_OPTIONS`` 8738 since B-D14 (bit 1: the FC ignores RC overrides).
+Fast tier: lint rules R07, R08, R11 and R21 to R26 of ``check_params.py`` discriminate.
+R23 holds ``RC_OPTIONS`` 8738 since B-D14 (bit 1: the FC ignores RC overrides). R26 holds
+``FLTMODE_GCSBLOCK`` 16 (B-D15: MAVLink cannot select GUIDED).
 Each fails on the values the baseline had before its decision and on near misses, and on
 nothing else.
 
@@ -28,7 +29,9 @@ the ground. The transmitter's series (B-D13): two series of the fixture
 channel 7 goes high and stop the motors when channel 5 goes low. RC overrides (B-D14): a
 stand-in for a faulty Cubie on SERIAL1 (system 1) and a ground station (system 255) send
 ``RC_CHANNELS_OVERRIDE`` that holds channel 7 low and channel 5 high; the override does not
-arm, and both stages act while the overrides run.
+arm, and both stages act while the overrides run. GUIDED over MAVLink (B-D15): a GUIDED
+mode command from system 1 and from system 255 is refused, on the ground, in RTL and in a
+stage 1 landing; the mode switch still selects GUIDED; RTL and LAND over MAVLink pass.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 from skyweave2.drone.fc_link import FcLink, MavTransport
 from skyweave2.drone.sitl import PilotLink, SitlInstance, SitlPaths, free_instance
 from skyweave2.drone.types import FcRequest, FcRequestKind
-from skyweave2.drone.vehicle_state import LinkConfig
+from skyweave2.drone.vehicle_state import ARDUCOPTER_MODES, LinkConfig
 
 FC_DIR = Path(__file__).resolve().parents[2] / "deploy" / "fc"
 BASELINE = FC_DIR / "skyweave_cone_x.param"
@@ -84,10 +87,12 @@ RADIO_LINES = (
     "RC8_OPTION",
     "ARMING_RUDDER",
     "GUID_OPTIONS",
+    "FLTMODE_GCSBLOCK",
 )
 """The other baseline radio lines the SITL test loads. SITL's ``copter.parm`` has the
 mode switch on channel 5; the baseline has it on channel 6, and channel 5 is the arm
-switch."""
+switch. ``FLTMODE_GCSBLOCK`` (B-D15) blocks GUIDED over MAVLink only; each test here
+selects GUIDED with the mode switch."""
 
 FAILSAFE_LINES = ("RC_OPTIONS", "FS_THR_ENABLE", "FS_THR_VALUE", "RC_FS_TIMEOUT", "FENCE_OPTIONS")
 """The receiver options, the radio failsafe and the fence option of the baseline."""
@@ -255,6 +260,32 @@ def test_bd14_lint_rule_r23_holds_the_override_bit(
     assert _failing_rules(change) == rules
 
 
+@pytest.mark.parametrize(
+    ("change", "rules"),
+    [
+        # The file before B-D15: no line, so an old value on the FC stays.
+        ({"FLTMODE_GCSBLOCK": None}, ["R26"]),
+        ({"FLTMODE_GCSBLOCK": 0.0}, ["R26"]),  # the firmware default: MAVLink selects GUIDED
+        # Wrong bits for GUIDED.
+        ({"FLTMODE_GCSBLOCK": 4.0}, ["R26"]),  # bit 2 (ALT_HOLD): the mode number 4 as a value
+        ({"FLTMODE_GCSBLOCK": 32.0}, ["R26"]),  # bit 5 (LOITER)
+        ({"FLTMODE_GCSBLOCK": 32768.0}, ["R26"]),  # bit 15 (GUIDED_NOGPS), not GUIDED
+        # The GUIDED bit and more: only GUIDED is decided (B-D15, B-F91).
+        ({"FLTMODE_GCSBLOCK": 17.0}, ["R26"]),  # and STABILIZE
+        ({"FLTMODE_GCSBLOCK": 32784.0}, ["R26"]),  # and GUIDED_NOGPS
+        ({"FLTMODE_GCSBLOCK": 16777200.0}, ["R26"]),  # bits 4 to 23: the scratch value of B-F69
+        ({"FLTMODE_GCSBLOCK": 16.5}, ["R26"]),  # not a bitmask
+        ({"FLTMODE_GCSBLOCK": -16.0}, ["R26"]),
+    ],
+)
+def test_bd15_lint_rule_r26_blocks_guided_over_mavlink(
+    change: dict[str, float | None], rules: list[str]
+) -> None:
+    """B-D15 (R26): the baseline holds ``FLTMODE_GCSBLOCK`` 16 (bit 4, GUIDED); a file with
+    no line, the firmware default, a wrong bit, or the GUIDED bit with others fails."""
+    assert _failing_rules(change) == rules
+
+
 # ---------------------------------------------------------------------------
 # Slow tier: the pinned SITL
 # ---------------------------------------------------------------------------
@@ -411,8 +442,29 @@ class CubieStandIn:
             self.overrides_sent += 1
             self._next_override_s = now + 1.0 / OVERRIDE_HZ
 
+    def set_mode(self, name: str) -> None:
+        """A mode command as fc_link writes one (``MAV_CMD_DO_SET_MODE``), to any mode."""
+        self.send(_set_mode_command(name))
+
     def close(self) -> None:
         self._transport.close()
+
+
+def _mode_number(name: str) -> int:
+    return {v: k for k, v in ARDUCOPTER_MODES.items()}[name]
+
+
+def _set_mode_command(name: str) -> Any:
+    flag = float(mavlink2.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
+    return mavlink2.MAVLink_command_long_message(
+        1, 1, mavlink2.MAV_CMD_DO_SET_MODE, 0, flag, float(_mode_number(name)), 0, 0, 0, 0, 0
+    )
+
+
+def _set_mode_message(name: str) -> Any:
+    """The other MAVLink path to a mode change: the ``SET_MODE`` message."""
+    flag = mavlink2.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+    return mavlink2.MAVLink_set_mode_message(1, flag, _mode_number(name))
 
 
 def _wait_fc(
@@ -904,6 +956,113 @@ def test_bd14_sitl_rc_overrides_from_the_cubie_and_a_ground_station_block_no_sta
         assert {v for t, v in watch.motors if t >= t_stop} == {disarmed_outputs}
         assert watch.modes_since(t_land) == ["LAND"], watch.modes
         assert cubie.overrides_sent >= 25 and gcs["sent"] >= 20, (cubie.overrides_sent, gcs)
+    finally:
+        cubie.close()
+        radio.close()
+        sitl.stop()
+
+
+@pytest.mark.slow
+@pytest.mark.sitl
+def test_bd15_sitl_mavlink_cannot_select_guided_and_the_mode_switch_can(
+    sitl_paths: SitlPaths,
+) -> None:
+    """B-D15: with the baseline's lines as SITL defaults (``FLTMODE_GCSBLOCK`` 16) and the
+    radio on SITL's RC input port, a GUIDED mode command over MAVLink is refused from
+    system 1 (a stand-in for the Cubie on SERIAL1) and from system 255 (a ground station
+    on SERIAL0, as a command and as a ``SET_MODE`` message): (1) on the ground in
+    ALT_HOLD; (2) in RTL in flight. (3) The pilot's mode switch selects GUIDED on the
+    ground and in flight. (4) In a stage 1 landing a GUIDED command from either ID does not
+    end the landing. (5) RTL and LAND over MAVLink pass from both IDs (RTL still ends a
+    landing: B-F69, row 27). Times are FC time."""
+    lines = _sitl_lines()
+    assert lines["FLTMODE_GCSBLOCK"] == _check_params().GCS_BLOCK_GUIDED
+    sitl = SitlInstance(sitl_paths, instance=free_instance(), extra_params=lines)
+    pilot = sitl.start(timeout_s=60.0)
+    radio = RcPort(sitl.instance)
+    watch = FcWatch(pilot)
+    cubie = CubieStandIn(sitl.companion_endpoint)
+    do_set_mode = mavlink2.MAV_CMD_DO_SET_MODE
+
+    def pump() -> None:
+        radio.pump()
+        cubie.pump()
+        watch.pump()
+
+    def refusals() -> int:
+        # 4.7.0 text: "Mode change to Guided failed: GCS entry disabled (FLTMODE_GCSBLOCK)"
+        return sum("mode change to guided failed" in s.lower() for s in pilot.statustext)
+
+    def guided_is_refused(mode: str) -> None:
+        """GUIDED from system 1, then from system 255 by command and by message: each one
+        is refused with the FC's reason, and the mode stays ``mode`` for 0.5 s each."""
+        senders = (
+            lambda: cubie.set_mode("GUIDED"),
+            lambda: pilot.set_mode("GUIDED"),
+            lambda: pilot.send(_set_mode_message("GUIDED")),
+        )
+        for send in senders:
+            before, t = refusals(), watch.fc_ms
+            send()
+            assert _wait_fc(pilot, watch, pump, lambda b=before: refusals() > b, 3.0), (
+                pilot.statustext[-4:]
+            )
+            assert _wait_fc(pilot, watch, pump, lambda: False, 0.5) is False
+            assert pilot.mode == mode and set(watch.modes_since(t)) <= {mode}, watch.modes
+        assert any("FLTMODE_GCSBLOCK" in s for s in pilot.statustext), pilot.statustext[-4:]
+        assert (do_set_mode, mavlink2.MAV_RESULT_FAILED) in cubie.acks, cubie.acks
+
+    def mavlink_selects(send: Callable[[], None], mode: str) -> None:
+        t = watch.fc_ms
+        send()
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode == mode, 3.0), pilot.mode
+        assert watch.mode_ms(mode, t) is not None
+
+    try:
+        ok = pilot.wait_for(
+            lambda: any("is using GPS" in s for s in pilot.statustext), EKF_GPS_TIMEOUT_S, pump
+        )
+        assert ok, f"EKF never used GPS; statustext: {pilot.statustext[-10:]}"
+        assert pilot.wait_for(lambda: pilot.mode == "ALT_HOLD", 10, pump), pilot.mode
+
+        # (1) On the ground, disarmed: GUIDED over MAVLink is refused.
+        guided_is_refused("ALT_HOLD")
+
+        # (3) The mode switch selects GUIDED on the ground; the flight goes on as before.
+        _fly_guided(pilot, radio, watch, pump, 5.0)
+        radio.set(THROTTLE_CHANNEL, THROTTLE_CENTRE_PWM)
+
+        # (5) RTL over MAVLink from system 1 passes, then (2) GUIDED is refused in RTL.
+        cubie.acks.clear()
+        mavlink_selects(lambda: cubie.set_mode("RTL"), "RTL")
+        assert (do_set_mode, mavlink2.MAV_RESULT_ACCEPTED) in cubie.acks, cubie.acks
+        guided_is_refused("RTL")
+
+        # (3) In flight the mode switch selects GUIDED: to its RTL slot and back.
+        radio.set(MODE_SWITCH_CHANNEL, SWITCH_HIGH_PWM)
+        assert _wait_fc(pilot, watch, pump, lambda: False, 0.5) is False
+        t = watch.fc_ms
+        radio.set(MODE_SWITCH_CHANNEL, MODE_GUIDED_PWM)
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode == "GUIDED", 3.0), pilot.mode
+        assert watch.mode_ms("GUIDED", t) is not None and pilot.armed is True
+
+        # (4) Stage 1, then GUIDED over MAVLink from both IDs: the landing stays.
+        t_sent = watch.fc_ms
+        radio.set(LAND_SWITCH_CHANNEL, SWITCH_HIGH_PWM)
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode == "LAND", 3.0), pilot.mode
+        t_land = watch.mode_ms("LAND", t_sent)
+        assert t_land is not None
+        alt_at_land = watch.alt_m
+        guided_is_refused("LAND")
+        assert watch.modes_since(t_land) == ["LAND"], watch.modes
+        assert alt_at_land is not None and (watch.alt_m or 99.0) < alt_at_land - 0.3
+
+        # (5) RTL and LAND over MAVLink pass from both IDs.
+        mavlink_selects(lambda: pilot.set_mode("RTL"), "RTL")
+        mavlink_selects(lambda: pilot.set_mode("LAND"), "LAND")
+        mavlink_selects(lambda: cubie.set_mode("RTL"), "RTL")
+        mavlink_selects(lambda: cubie.set_mode("LAND"), "LAND")
+        assert "GUIDED" not in watch.modes_since(t_land), watch.modes
     finally:
         cubie.close()
         radio.close()
