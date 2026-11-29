@@ -87,6 +87,23 @@ recorder, real MAVLink frames, a step clock): prime at 10100 ms (the last
 ground heartbeat), the switch into GUIDED, takeoff, then an FC tick every
 250 ms and no heartbeat. T18 fired at 15250 ms with ``failsafe:ground_link``.
 The current code cannot make this recording again; do not regenerate it."""
+PRE_V_D9_FIXTURE = FIXTURE.with_name("r_tracker_pre_v_d9.jsonl")
+"""A recording from a core that runs the world-angle tracker, made with the
+code of commit 329c369, the last before V-D9 (E2a-5): the first 46 frames of
+``_tracker_recording(_tracker_detections(seed=20261121))``. Its
+``meta.config.tracker`` has no ``publish_dw`` and its track records carry no
+``dw``. The current code cannot make this recording again; do not
+regenerate it."""
+
+PRE_B_D11_FIXTURE = FIXTURE.with_name("r_pre_b_d11_refused_arm.jsonl")
+"""A recording with a refused arm, made by the code before B-D11 (commit
+893e84d) with this file's bench as it was then, plus an arm switch on the FC
+peer (the FC refuses the arm while the switch is low): prime at 1300 ms; the
+switch into GUIDED 500 ms later; T03 at 2000 ms with one arm request, refused;
+the arm switch goes high at 5500 ms, and nothing arms, because that code
+asked one time; the pilot's mode switch leaves GUIDED at 7000 ms (T20, T22).
+Its ``meta.config.mission`` has no ``launch_arm_window_ms``. The current code
+cannot make this recording again; do not regenerate it."""
 REGENERATE = os.environ.get("SKYWEAVE_REGENERATE_DRONE_FIXTURES") == "1"
 
 # -- the scripted trial's facts ----------------------------------------------
@@ -151,6 +168,7 @@ class _FakeFc:
         self._n = 0
         self.mode = LOITER
         self.armed = False
+        self.arm_switch_high = True  # B-D11: while low, the FC refuses the arm
         self.landed = LandedState.ON_GROUND
         self.alt = 0.0
         self.yaw = 0.4
@@ -247,7 +265,8 @@ class _FakeFc:
                 self._setpoint = m
             elif kind == "COMMAND_LONG":
                 if m.command == mavlink2.MAV_CMD_COMPONENT_ARM_DISARM and m.param1 == 1:
-                    if self.mode == GUIDED and self.landed is LandedState.ON_GROUND:
+                    on_stand = self.mode == GUIDED and self.landed is LandedState.ON_GROUND
+                    if on_stand and self.arm_switch_high:
                         self.armed = True
                 elif m.command == mavlink2.MAV_CMD_NAV_TAKEOFF and self.armed:
                     self._takeoff_alt = float(m.param7)
@@ -882,6 +901,157 @@ def test_m2_core_input_stamps_must_not_decrease() -> None:
         core.on_tick(99)
 
 
+# -- B-D11: the arm is requested again in LAUNCH ([M12]) ----------------------------
+
+ARM_SWITCH_HIGH_AFTER_MS = 3_200  # the pilot's last launch step, after the T03 stamp
+ARM_EVENT = "fc_request:ARM_AND_TAKEOFF"
+
+
+def record_arm_switch_trial(path: Path) -> int:
+    """A launch with the arm switch as its last step, through the live path
+    (the real core, a real FcLink, the FC peer). The peer's arm switch is low
+    at the prime and when the pilot moves the mode switch into GUIDED, so the
+    FC refuses each arm frame. The switch goes high ARM_SWITCH_HIGH_AFTER_MS
+    after T03. Once the mission is in SEARCH the pilot moves the mode switch
+    to RTL (T20) and the vehicle lands. Returns the T03 stamp."""
+    clock = _Clock(T0)
+    fc = _FakeFc()
+    fc.arm_switch_high = False
+    rec = Recorder(path)
+    link = FcLink(fc.endpoint, clock, CONFIG.link, recorder=rec)
+    try:
+        core = CompanionCore(CONFIG, vehicle=link.state, recorder=rec, t_start_ms=T0)
+        link.connect(timeout_s=2.0)
+        fc.accept()
+        t = T0
+        launch_t: int | None = None
+        end_t: int | None = None
+        while end_t is None or t < end_t:
+            if t > T0 + 30_000:
+                raise AssertionError(f"the scripted launch stalled in {core.mission.state}")
+            clock.t = t
+            fc.advance(t)
+            fc.telemetry(link, t)
+            if t % 1_000 == 0:
+                _forward(link, core.on_ground_heartbeat(t))
+            if t == T0 + 300:
+                cmd = _ui_command("ui-0001-prime", CommandName.PRIME)
+                _forward(link, core.on_command(cmd, _auth(cmd), t))
+            _forward(link, core.on_tick(t))
+            link.maybe_health()
+            fc.react(link, t)
+            state = core.mission.state
+            if state is S.PRIMED and t >= T0 + 800:
+                fc.mode = GUIDED  # the mode switch, after the prime (E1-D4)
+            if state is S.LAUNCH and launch_t is None:
+                launch_t = t
+            if launch_t is not None and t >= launch_t + ARM_SWITCH_HIGH_AFTER_MS:
+                fc.arm_switch_high = True
+            if state is S.SEARCH and fc.mode == GUIDED:
+                fc.mode, fc._rtl_t = RTL, t  # the pilot's hard abort ends the flight
+            if state is S.LAND and not fc.armed and end_t is None:
+                end_t = t + 500
+            t += TICK_MS
+    finally:
+        link.close()
+        fc.close()
+        rec.close()
+    assert launch_t is not None
+    return launch_t
+
+
+def _with_mission_config(lines: list[str], change: Callable[[dict[str, Any]], None]) -> list[str]:
+    """The recording with its ``meta.config.mission`` object changed in place."""
+    meta = json.loads(lines[0])
+    change(meta["config"]["mission"])
+    return [canonical_json(meta).decode("ascii"), *lines[1:]]
+
+
+def _arm_frames(lines: list[str]) -> list[int]:
+    """Stamps of the arm frames fc_link wrote (``mavlink`` tx records)."""
+    out: list[int] = []
+    for o in map(json.loads, lines):
+        if o["stream"] == "mavlink" and o["dir"] == "tx":
+            out += [
+                o["t_rx"]
+                for f in _frames(o)
+                if f.get_type() == "COMMAND_LONG"
+                and f.command == mavlink2.MAV_CMD_COMPONENT_ARM_DISARM
+            ]
+    return out
+
+
+def test_r3_b_d11_arm_refused_then_accepted_launches_and_replays(tmp_path: Path) -> None:
+    """[M12], [R3], [R2], B-D11: the launch order "prime, mode switch into
+    GUIDED, arm switch high" through the live path. The FC peer refuses every
+    arm frame until its arm switch goes high 3200 ms after T03. The recording
+    shows one request per exit_retry_ms from the T03 stamp, each one an arm
+    frame on the link; the first request after the switch went high arms the
+    vehicle, and no request follows it. The mission reaches SEARCH. The
+    recording carries launch_arm_window_ms and replays exactly. Replayed with
+    the key at 0 (the rule before B-D11) it does not match: the key drives
+    replay."""
+    path = tmp_path / "arm_switch_last.jsonl"
+    launch_t = record_arm_switch_trial(path)
+    lines = path.read_text(encoding="ascii").splitlines()
+    result = replay(lines)
+    assert result.mismatch() is None
+    mission = result.config.mission
+    assert mission.launch_arm_window_ms == MissionConfig().launch_arm_window_ms > 0
+    events = _events(result)
+    asks = [t for t, n in events if n == ARM_EVENT]
+    high_t = launch_t + ARM_SWITCH_HIGH_AFTER_MS
+    n_refused = -(-ARM_SWITCH_HIGH_AFTER_MS // mission.exit_retry_ms)  # asks before the switch
+    assert asks == [launch_t + k * mission.exit_retry_ms for k in range(n_refused + 1)]
+    assert asks[-2] < high_t <= asks[-1]
+    assert _arm_frames(lines) == asks
+    names = [n for _, n in events]
+    assert [n for n in names if n.startswith("transition:")][:3] == TRIAL_PATH[:3]
+    assert "launch_arm:expired" not in names
+    search_t = next(t for t, n in events if n == "transition:LAUNCH->SEARCH")
+    assert search_t > asks[-1]
+
+    def old_rule(mission_obj: dict[str, Any]) -> None:
+        mission_obj["launch_arm_window_ms"] = 0
+
+    assert (replay(_with_mission_config(lines, old_rule)).mismatch() or "").startswith(
+        "mission_state"
+    )
+
+
+def test_r3_b_d11_recording_made_before_b_d11_with_a_refused_arm_replays_exactly(
+    committed: list[str], committed_replay: ReplayResult
+) -> None:
+    """[R3], [R2], B-D11, finding B-F62 (the B-F1 precedent, not the B-F41
+    refusal): a recording made before B-D11 has no launch_arm_window_ms in
+    meta.config.mission and reads as 0, the rule that code had. So the
+    committed recording in which the arm was refused replays exactly: 5000 ms
+    in LAUNCH, disarmed, on one request and one arm frame. Read with the
+    present default window instead, replay asks again and does not match:
+    the absent key must not read as the new default. The committed touch
+    trial has no key either and replays (its own test above)."""
+    lines = PRE_B_D11_FIXTURE.read_text(encoding="ascii").splitlines()
+    assert "launch_arm_window_ms" not in json.loads(lines[0])["config"]["mission"]
+    result = replay(lines)
+    assert result.mismatch() is None
+    assert result.config.mission.launch_arm_window_ms == 0
+    events = _events(result)
+    launch_t = next(t for t, n in events if n == "transition:PRIMED->LAUNCH")
+    abort_t = next(t for t, n in events if n == "transition:LAUNCH->ABORT")
+    assert abort_t - launch_t >= 5 * result.config.mission.exit_retry_ms
+    assert [t for t, n in events if n == ARM_EVENT] == [launch_t] == _arm_frames(lines)
+    assert [row[1] for row in result.transitions] == ["T01", "T03", "T20", "T22"]
+
+    def new_default(mission_obj: dict[str, Any]) -> None:
+        mission_obj["launch_arm_window_ms"] = MissionConfig().launch_arm_window_ms
+
+    assert (replay(_with_mission_config(lines, new_default)).mismatch() or "").startswith(
+        "mission_state"
+    )
+    assert "launch_arm_window_ms" not in json.loads(committed[0])["config"]["mission"]
+    assert committed_replay.config.mission.launch_arm_window_ms == 0
+
+
 # -- E2-D5: the tracker inside the companion core ----------------------------------
 
 TRACKER_T0 = 5_000  # board ms when the tracker-in-core recording starts
@@ -1007,6 +1177,62 @@ def test_r2_e2a4f18_recording_without_attitude_hold_max_ms_does_not_read() -> No
     old = _with_tracker_config(lines, lambda tracker: tracker.pop("attitude_hold_max_ms"))
     with pytest.raises(RecordingError, match="attitude_hold_max_ms"):
         replay(old)
+
+
+def test_r3_vd9_recording_made_before_dw_replays_to_its_own_track_records() -> None:
+    """[R3], [R2], [P2c], V-D9 (finding E2a5-F6): a recording made with the
+    world-angle tracker before the width rate existed still reads and still
+    replays exactly. The committed fixture was recorded by the code of commit
+    329c369. Its tracker object has no publish_dw; it reads as false. Replay
+    re-runs the tracker from the detection records and reproduces every track
+    record, none of which carries dw, through a confirmation, a death and a
+    new id. Discrimination: the same recording with publish_dw true in its
+    meta line no longer replays (the tracker then adds dw to every packet),
+    so the key drives replay."""
+    lines = PRE_V_D9_FIXTURE.read_text(encoding="ascii").splitlines()
+    assert "publish_dw" not in json.loads(lines[0])["config"]["tracker"]
+    result = replay(lines)
+    assert result.config.tracker is not None and result.config.tracker.publish_dw is False
+    assert result.mismatch() is None
+    recorded = [p for _, p in result.recorded_tracks]
+    assert len(recorded) == 90 and all(p.dw is None and p.los is not None for p in recorded)
+    assert len({p.track_id for p in recorded}) >= 3
+    assert any(p.state is TrackState.COASTING and p.misses > 5 for p in recorded)  # a death
+
+    def publish(tracker: dict[str, Any]) -> None:
+        tracker["publish_dw"] = True
+
+    assert (replay(_with_tracker_config(lines, publish)).mismatch() or "").startswith("track #0:")
+
+
+def test_r3_vd9_new_recording_carries_dw_and_replay_compares_it() -> None:
+    """[R3], [R2], [P2c], V-D9: a recording made now has publish_dw true in
+    meta.config.tracker and dw on every track record, and it replays
+    exactly. The R series frames with every box 1 % wider per frame, so the
+    width rates are not all zero. Replay compares the field: with one
+    recorded dw moved by 1e-6 px/s, replay reports a track mismatch at that
+    record."""
+    dets = [
+        dataclasses.replace(
+            det,
+            boxes=tuple(dataclasses.replace(b, w=b.w * (1.0 + 0.01 * i)) for b in det.boxes),
+        )
+        for i, det in enumerate(_tracker_detections(seed=20261121))
+    ]
+    lines = _tracker_recording(dets)
+    assert json.loads(lines[0])["config"]["tracker"]["publish_dw"] is True
+    result = replay(lines)
+    assert result.mismatch() is None
+    recorded = [p for _, p in result.recorded_tracks]
+    assert recorded and all(p.dw is not None for p in recorded)
+    assert sum(1 for p in recorded if abs(p.dw) > 1.0) > len(recorded) // 2
+
+    track_lines = [i for i, ln in enumerate(lines) if '"stream":"track"' in ln]
+    idx = track_lines[40]
+    obj = json.loads(lines[idx])
+    obj["pkt"]["dw"] += 1e-6
+    moved = lines[:idx] + [canonical_json(obj).decode("ascii")] + lines[idx + 1 :]
+    assert (replay(moved).mismatch() or "").startswith("track #40:")
 
 
 def test_r2_e2d5_tracker_config_rides_in_meta_and_shares_coast_cap() -> None:
