@@ -753,6 +753,7 @@ class ClosedLoop:
             "script": [[t, note] for t, note in self.script.log.notes],
             "counters": {**self.counters, **_lag_stats(self._tick_lag)},
             "tracker": _tracker_counters(getattr(self, "core", None)),
+            "tau": _tau_counters(getattr(self, "core", None)),
             "command_receiver": _receiver_counters(getattr(self, "ui", None)),
             "fc_link": _fc_counters(getattr(self, "fc", None)),
             "relay": _relay_counters(self.relay),
@@ -810,6 +811,17 @@ def _tracker_counters(core: CompanionCore | None) -> dict[str, int]:
         "degraded_dropped": trk.degraded_dropped,
         "hold_dropped": trk.hold_dropped,
         "boxes_unusable": trk.boxes_unusable,
+    }
+
+
+def _tau_counters(core: CompanionCore | None) -> dict[str, Any]:
+    """[G2a] (V-D9): the size-range cross-check's log and its constants."""
+    if core is None:
+        return {}
+    return {
+        **core.tau.counters(),
+        "tau_errors": core.tau_errors,
+        "config": core.tau.config.to_obj(),
     }
 
 

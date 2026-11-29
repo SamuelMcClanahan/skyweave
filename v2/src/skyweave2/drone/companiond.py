@@ -187,6 +187,8 @@ class Companion:
         self._next_degraded_log = 0
         self._hold_logged = 0  # tracker.hold_dropped at the last warning
         self._next_hold_log = 0
+        self._tau_logged = 0  # core.tau.mismatch at the last warning
+        self._next_tau_log = 0
 
     def _open(self, sock: _Sock) -> _Sock:
         self._stack.callback(sock.close)
@@ -253,6 +255,7 @@ class Companion:
             self._guarded("command", lambda d=dg: self._command(d))
         self._log_degraded(now)
         self._log_hold(now)
+        self._log_tau(now)
         t = self.clock()
         if self._next_tick is None or t >= self._next_tick:
             self._guarded("tick", lambda: self._forward(self.core.on_tick(t)))
@@ -298,6 +301,24 @@ class Companion:
         )
         self._hold_logged = tracker.hold_dropped
         self._next_hold_log = now + DEGRADED_LOG_MS
+
+    def _log_tau(self, now: int) -> None:
+        """V-D9, [G2a]: the size range and time to contact disagree on
+        engaged-track packets, so the primed ``target_width_m`` may be wrong.
+        Say so when the mismatch count has grown, at most once per
+        ``DEGRADED_LOG_MS``."""
+        tau = self.core.tau
+        if tau.mismatch == self._tau_logged or now < self._next_tau_log:
+            return
+        log.warning(
+            "size range and time to contact disagree on %d of %d checked engaged-track "
+            "packets so far (mean ratio %.2f; V-D9: the primed target_width_m may be wrong)",
+            tau.mismatch,
+            tau.checked,
+            tau.ratio_gmean,
+        )
+        self._tau_logged = tau.mismatch
+        self._next_tau_log = now + DEGRADED_LOG_MS
 
     def _command(self, dg: Datagram) -> None:
         ack = self.ui.receiver.receive(dg.data, self.clock())
