@@ -627,8 +627,9 @@ the motors**, until step 9. Step 9 is optional, and the owner decides it.
 4. **Companion loss in GUIDED.** Decided on 2026-11-28 (contract B-D5):
    the FC goes to RTL 3 s after the companion's last heartbeat. Section 11
    has the behaviour, the SITL results and the open points: a companion
-   that starts again in less than 3 s, a companion that stopped before the
-   pilot selected GUIDED, and a vehicle in LAND.
+   that starts again in less than 3 s (closed by contract B-D9, section
+   11.6), a companion that stopped before the pilot selected GUIDED, and a
+   vehicle in LAND.
 5. **`GUID_TIMEOUT`.** 3 s is the tested value. At 2.5 m/s the vehicle
    moves 7.5 m in that time (E1-F21). A shorter value is possible after a
    SITL run.
@@ -839,9 +840,32 @@ Messages tab is open.
    `GCS Failsafe Cleared`.
 6. Pull the companion's UART plug while it runs. The result must be the
    same as in step 3. Connect it again.
-7. Stop the companion with `kill -9` and let systemd start it again. Record
-   the time between the last log line of the old process and the first of
-   the new one. Compare it with point 1 of 11.5.
+7. Stop the companion with `kill -9` and let systemd start it again:
+   `sudo kill -9 "$(systemctl show -p MainPID --value skyweave-companion)"`.
+   Pass: Mission Planner shows `GCS Failsafe` 2 to 3.5 s after the kill, and
+   `GCS Failsafe Cleared` only later, when the new process is up. Then read
+   the delay from the log:
+
+   ```bash
+   sudo journalctl -u skyweave-companion -o short-precise --since=-2min \
+     | grep -E 'Main process exited|Scheduled restart job|skyweave-run: start:'
+   ```
+
+   systemd writes `Main process exited, code=killed, status=9/KILL` when the
+   process ends, and `Scheduled restart job` when the delay is over. The
+   launcher writes `skyweave-run: start:` when it starts the new process.
+   Pass: the `skyweave-run: start:` line is 5.0 s or more after the
+   `Main process exited` line (contract B-D9, section 11.6). With
+   `RestartSec=1` this time is near 1 s, so the check can fail. Do not use
+   the log lines of the companion itself for this time. The companion
+   writes lines at its start and for warnings only, so the time between its
+   lines also holds the time that the old process ran.
+   Do it three times. The second and third delays are longer (6.6 and
+   8.7 s). Then do it one time with `sudo kill` (SIGTERM). The process then
+   ends with exit code 0, and systemd writes no `Main process exited` line.
+   The pass line for that case is the FC messages only: `GCS Failsafe`,
+   then `GCS Failsafe Cleared`. A `systemctl restart` is a different case:
+   it does not wait, and the FC can show nothing.
 8. Power the FC off and on with the Cubie off. No failsafe message and no
    `GCS failsafe on` pre-arm message must show.
 
@@ -871,9 +895,12 @@ Cubie needs to start.
 1. **A companion that starts again in less than 3 s.** The FC then sees no
    loss. The new companion process is not primed and sends no setpoint
    (E1-F6), so the vehicle stops and holds its position in GUIDED. The
-   pilot's switch is the exit. The service file has `RestartSec=1`. In the
-   SITL container the gap was 2.0 s. The gap on the Cubie is not known.
-   A fix on the Cubie side: a restart delay above `FS_GCS_TIMEOUT`.
+   pilot's switch is the exit. The service file had `RestartSec=1`. In the
+   SITL container the gap was 2.0 s, and 1.0 s in a second run (B-F49).
+   Closed on 2026-11-28 by contract B-D9:
+   the service file now has `RestartSec=5` (section 11.6). The gap on the
+   Cubie is still not measured. Still open: a restart by the operator
+   (`systemctl restart`, `install.sh`) does not wait.
 2. **A companion that stopped before the pilot selected GUIDED.** The
    failsafe acts one time, when it starts. In ALT_HOLD it does nothing.
    When the pilot then selects GUIDED, the vehicle holds its position and
@@ -896,3 +923,53 @@ Cubie needs to start.
    never gets a first one. Also, with `MAV_GCS_SYSID` 1 the FC ignores the
    harness's RC override of the mode switch. A gate run with the baseline
    as a defaults file (section 5) needs both points solved first.
+
+### 11.6 Restart delay of the companion (contract B-D9)
+
+Decision B-D9 (2026-11-28): the Cubie service starts the companion again
+only after a delay longer than `FS_GCS_TIMEOUT`. The FC then sees the loss
+of a crashed companion and goes to RTL before the new process sends its
+first heartbeat. `v2/deploy/cubie/skyweave-companion.service` has
+`RestartSec=5`. The rule is `RestartSec` more than `FS_GCS_TIMEOUT` plus
+1.5 s. The fast test `v2/tests/drone/test_f_companion_restart.py` reads this
+parameter file and the service file and fails when the rule is broken.
+`check_params.py` does not hold this rule: its rules take the parameter
+values only.
+
+**If you change `FS_GCS_TIMEOUT`, change `RestartSec` too.** The Cubie
+README (section 6.1) has the service side and the paths that do not wait.
+
+SITL results (simulated, Provisional; contract finding B-F52). The setup is
+that of 11.2, at 10 m, with a ground station heartbeat on SERIAL0. The real
+`companiond --real-fc` ran on SERIAL1, started by the Cubie launcher
+`skyweave-run`. That machine has no systemd: a loop in a scratch script took
+its place (after the exit, wait the delay, start the launcher again). The
+signal came right after a heartbeat, which gives the shortest gap, except
+where the table says a different time. "Gap" is the time between the last
+heartbeat of the old process and the first of the new one, at SITL's port.
+
+| Case | Runs | Gap | What the FC did |
+| --- | --- | --- | --- |
+| Delay 5 s, SIGKILL | 3 | 6.12 to 6.14 s | `GCS Failsafe` and RTL 3.09 to 3.29 s after the last heartbeat, 2.83 to 3.05 s before the new one |
+| Delay 5 s, SIGTERM (exit code 0 after 0.1 s) | 3 | 6.17 to 6.38 s | RTL after 3.01 to 3.15 s, 3.04 to 3.23 s before the new heartbeat |
+| Delay 5 s, SIGKILL 0.50 s and 0.95 s after a heartbeat | 2 | 6.89 and 7.12 s | RTL after 3.33 and 3.02 s |
+| Delay cut to 3.9 s, SIGKILL. With the start time of 1.1 s this gives the smallest gap that the service file permits | 3 | 4.96 to 5.09 s | RTL after 3.01 to 3.16 s, 1.80 to 2.08 s before the new heartbeat |
+| Control: the old delay of 1 s, SIGKILL | 2 | 2.19 and 2.26 s | No failsafe. GUIDED (point 1 of 11.5) |
+| Control: SIGTERM and a new start at once, as `systemctl restart` does | 2 | 1.25 and 1.37 s | No failsafe. GUIDED |
+
+In the 11 runs with a failsafe, `GCS Failsafe Cleared` came 0.04 to 0.28 s
+after the new heartbeat, and the FC stayed in RTL, armed. The launcher
+needed 1.05 to 1.36 s from its start to the first heartbeat on that machine.
+
+The FC acted 3.01 to 3.33 s after the last heartbeat. ArduCopter 4.7.0 does
+its ground-station failsafe check in its 3 Hz loop (source reading by the
+reviewer of this work, contract finding B-F54), so about 0.33 s after the
+timeout is the latest.
+
+The restart lines of the service file ran under a real systemd 255.4 on a
+development machine (contract finding B-F54): the delays were 5 s or more,
+and no timer fired early. Not known without the board: the systemd version
+of the board and this unit under it, the start time of the companion on the
+Cubie (it only adds to the gap), and the time the board needs to start
+again after a power loss (contract finding B-F53). Step 7 of 11.3 is the
+bench check.
