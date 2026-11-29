@@ -1280,16 +1280,20 @@ The FC README has a second list (`v2/deploy/fc/README.md`, section 12.9).
 Where a point here and a point there are about the same question, each one
 names the other.
 
-1. **The controls.** Proposal: SE stop button, SD arm, SC mode, SA approve,
-   SB not used. Confirm, or name others. Check on which side SE is. The yes
-   to the channels and values of the FC side is open too (FC README,
-   section 12.9, point 1).
-2. **The press timing.** Lockout 2.0 s, hold 0.5 s, release 0.3 s, reset
-   6.0 s. A shorter lockout makes the button's stage 2 faster and a panic
-   fall more likely. The FC needs no wait between the two stages (FC
-   README, section 12.5, row 36). So the lockout is for the pilot only.
-   The release time is new (finding B-F87). A longer one makes an unwanted
-   press 2 less likely and asks more patience of a pilot who wants it.
+1. **The controls.** Decided for now (B-D18, Samuel, 2026-11-29: "pocket
+   controls sure yeah we can decide in a sec"): SE stop button, SD arm, SC
+   mode, SA approve, SB not used. He may change them when he has the radio
+   in his hands. Each assignment stays Provisional. Check on which side SE
+   is. The yes to the channels and values of the FC side is open (FC
+   README, section 12.9, point 1).
+2. **The press timing.** Decided for now (B-D18: "the times are fine rn"):
+   lockout 2.0 s, release 0.3 s, hold 0.5 s, reset 6.0 s. Each time stays
+   Provisional. A shorter lockout makes the button's stage 2 faster and a
+   panic fall more likely. The FC needs no wait between the two stages (FC
+   README, section 12.5, row 36). So the lockout is for the pilot only. A
+   longer release time makes an unwanted press 2 less likely and asks more
+   patience of a pilot who wants it. Note: after a start the lockout can be
+   shorter on the radio (section 3.5.1, B-F95).
 3. **The EdgeTX version on the Pocket.** The file is for 2.12.5.
 4. **ExpressLRS settings.** Version, packet rate, switch mode, "Arm using",
    Model Match. Proposal: 250 Hz, Hybrid or Wide, "Arm using CH5", Model
@@ -1313,10 +1317,12 @@ names the other.
    stage 1, and a short press in stage 1 does nothing. If Samuel wants it,
    it comes as its own decision row.
 
-8. **A contact break inside press 2** (finding B-F87). As built: the 0.5 s
-   start again and the press stays valid. The other choice: a break ends
-   the press, and the pilot must let go for 0.3 s and hold again. That is
-   stricter against a fall and worse with a button that bounces.
+8. **A contact break inside press 2** (finding B-F87). As built, and so it
+   stays for now (B-D18): the 0.5 s start again and the press stays valid.
+   The stricter rule "a break uses the press up" is not built; the bench
+   test of the real button comes first (steps A32 to A36). With that rule
+   the pilot must let go for 0.3 s and hold again. That is stricter against
+   a fall and worse with a button that bounces.
 9. **The checklist at model start** (finding B-F88). As built: plain text
    that RTN leaves, one key press more in a restart in flight. The other
    choice: no checklist at start (`displayChecklist` 0), and the text in
