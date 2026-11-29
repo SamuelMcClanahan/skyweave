@@ -1268,12 +1268,16 @@ cases (`v2/deploy/radio/README.md`, section 3.5):
 The controls, as the FC sees them. The names of the Pocket's switches are in
 `v2/deploy/radio/README.md` (B-D13); they are proposals.
 
-| Control | Channel | What it does |
-| --- | --- | --- |
-| Stop button, press 1 | 7 goes high and stays high | Stage 1: the vehicle lands where it is |
-| Stop button, press 2 (a new press after a real release, held; B-D13, B-F87) | 5 goes low and stays low | Stage 2: the motors stop, the vehicle falls |
-| Arm switch to "disarmed" | 5 goes low | Stage 2 at once, with no wait. It is also the normal disarm on the ground |
-| Mode switch | 6 | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) |
+| Stage | Do | Result | Channel |
+| --- | --- | --- | --- |
+| In flight | Tap the stop button and let go | Stage 1: the vehicle lands | 7 goes high and stays high |
+| Stage 1 | Move no other switch | The vehicle keeps landing | None |
+| Stage 1 | Let go, then press and hold the stop button, 2 s or more after the tap | Stage 2: the motors stop | 5 goes low and stays low |
+| Any stage | Arm switch to disarmed | The motors stop at once | 5 goes low |
+| Stage 2 from the button | Also set the arm switch to disarmed | The motors stay stopped after a transmitter restart | 5 stays low |
+| Transmitter restart in flight | Move no switch. Press RTN on each screen. The button starts again: tap = land, then let go, press and hold = motor stop | Stage 1: the vehicle lands (B-D16). The first press never stops the motors | 7 high in the first frame |
+| On the ground, after a stop | Mode switch to ALT_HOLD, arm switch to disarmed, throttle low, hands off the button. Wait for the tone (6 s), then 5 s more | The stop is cleared (the reset) | 7 low, 5 follows the arm switch |
+| Normal flight | Mode switch | ALT_HOLD / GUIDED / RTL. RTL is the normal abort ([M11]) | 6 |
 
 **Before power.** Transmitter on. Arm switch at "disarmed". Mode switch at
 ALT_HOLD. Throttle low. The transmitter must show no active stage. Then

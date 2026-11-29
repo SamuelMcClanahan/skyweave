@@ -1,21 +1,28 @@
 IN FLIGHT: press RTN
 and move NO switch.
+ = LAND
+SE starts again:
+ tap, then hold
 -- on the ground: --
 MODEL NOT TESTED
 BENCH: PROPS OFF
 SD SC SA up, thr low
 Scroll down, then RTN
 SE = STOP BUTTON
-Press 1: tap, let go
+SE: tap, let go
  = LAND
-Wait 2 s. Press and
-hold 0.5s=MOTOR OFF
-SD up=MOTOR OFF NOW
+Stage 1: move no
+ other switch
+Let go, then hold SE
+ = MOTOR OFF
+ (2 s after the tap)
+SD up = MOTOR OFF
+ at once
 MOTOR OFF by SE:
 then SD up too.
-After a landing:
-SC up (ALT_HOLD)
-first. Then SD up,
-thr low, wait 6 s.
-Voice at start =
-latch set: wait 6 s
+Reset, on the ground:
+SC up (ALT_HOLD), SD
+up, thr low, SE up,
+wait 6 s + 5 s more
+Voice at start:
+a stop is set. Reset.

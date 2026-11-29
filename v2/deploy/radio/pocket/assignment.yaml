@@ -29,7 +29,7 @@ controls:
 logical_switches:
   press: L1                   # one pulse for each press of the button
   stage_1: L2                 # latch
-  stage_2_window: L3          # stage 1 is older than the lockout
+  stage_2_window: L3          # L20 has been true for the lockout
   press_2: L4                 # the hold pulse of a new press, window open
   reset: L5                   # arm low, button up, throttle low, for the reset time
   stage_2: L6                 # latch
@@ -41,5 +41,15 @@ logical_switches:
   # number order, and L11 must read the hold pulse one pass late.
   new_press_keep: L11         # stage 1, and no hold pulse in the pass before
   hold: L12                   # one pulse when the button was down for the hold time
-  release: L13                # stage 1, and the button was up for the release time
+  release: L13                # L20, and the button was up for the release time
   new_press: L14              # a release came, and no hold pulse since (holds itself)
+  # A start with the arm switch high latches stage 1 (decision B-D16). Only L17 and the
+  # channel 7 line "Start" read these three. Their order does not matter (README 5.2).
+  arm_low_seen: L15           # the arm switch was low since the start (holds itself)
+  start_arm_high: L16         # the arm switch is high and was not low since the start
+  stage_1_set: L17            # what sets stage 1: the press pulse or L16
+  # After a start the button starts again: the first press never gives stage 2 (B-F93).
+  # L3 and L13 read L20, which needs a press since the start and the settle time (B-F95).
+  pressed_since_start: L18    # the button was down since the start (holds itself)
+  start_settled: L19          # start_settle_s after the start; always after the fast ticks
+  press_2_ready: L20          # stage 1, a press since the start, and the settle time over
