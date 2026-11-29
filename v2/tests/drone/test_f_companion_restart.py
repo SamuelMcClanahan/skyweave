@@ -5,7 +5,9 @@ The FC goes to RTL when the companion's HEARTBEAT stops for ``FS_GCS_TIMEOUT`` (
 A new companion process sends a heartbeat when it starts and is not primed, so a start
 inside the timeout hides the loss. The gap between the last heartbeat of the old process
 and the first of the new one is the service's ``RestartSec`` or more: the start time of
-the program adds to it and nothing makes it shorter.
+the program adds to it. For a restart that systemd does by itself, nothing makes it
+shorter. A restart by the operator (``systemctl restart``) does not wait; that is an
+operator rule (B-F51), not a line this test can read.
 
 The two numbers live in two deploy files that are loaded on two machines. This test ties
 them: it reads ``FS_GCS_TIMEOUT`` from the FC parameter baseline and ``RestartSec`` from
@@ -16,8 +18,9 @@ The check is here and not in ``check_params.py``. That script is about the FC fi
 of its rules takes the parameter values only, and it runs for a parameter file with no
 checkout of the Cubie directory next to it.
 
-Fast tier only. systemd's own timing and the gap on the board are bench checks (B-F39);
-the SITL measurement of the gap is a finding, not a test.
+Fast tier only. The gap on the board is a bench check (B-F39, B-F53). The SITL
+measurement of the gap (B-F52) and the runs of these lines under a real systemd (B-F54)
+are findings, not tests.
 """
 
 from __future__ import annotations
@@ -44,9 +47,11 @@ The other 1.2 s is reserve for what SITL cannot show: the loop timing of the rea
 the UART. The heartbeat phase and the start time of the program are not counted: both
 only add to the gap, and the phase can be 0."""
 
-PLAIN_SECONDS = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:s|sec)?$")
-"""A systemd time span written as plain seconds (``5``, ``5s``, ``4.6``). systemd also
-takes ``500ms`` or ``1min 5s``; this test does not parse those and reports them."""
+PLAIN_SECONDS = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:s|sec)?$", re.ASCII)
+"""A systemd time span written as plain seconds (``5``, ``5s``, ``5 s``, ``4.6``).
+systemd also takes ``500ms`` or ``1min 5s``; this test does not parse those and reports
+them. ASCII digits only: systemd refuses any other digit and then uses its default of
+100 ms (B-F54)."""
 
 
 def _check_params() -> ModuleType:
@@ -67,10 +72,12 @@ def _service_settings(unit_text: str) -> dict[str, list[str]]:
     """Every ``KEY=value`` of the ``[Service]`` section, in file order.
 
     A key can occur more than once; systemd then uses the last value, so the caller
-    refuses that for the keys it reads."""
+    refuses that for the keys it reads. Lines end at a newline only, as in systemd.
+    This reader does not join a line that ends with a backslash to the next one, as
+    systemd does; :func:`restart_delay_problems` reports such a line."""
     out: dict[str, list[str]] = {}
     section = ""
-    for raw in unit_text.splitlines():
+    for raw in unit_text.split("\n"):
         line = raw.strip()
         if not line or line[0] in "#;":
             continue
@@ -103,6 +110,13 @@ def restart_delay_problems(unit_text: str, params: dict[str, float]) -> list[str
     plus the margin, and no other line of the unit lets systemd use a shorter delay."""
     problems: list[str] = []
     settings = _service_settings(unit_text)
+    # systemd joins a line that ends with a backslash to the next line, so the line
+    # above ``RestartSec=`` can take it away (systemd then uses 100 ms, B-F54). This
+    # check does not join lines; it reports the backslash and so fails closed.
+    for raw in unit_text.split("\n"):
+        line = raw.strip()
+        if line.endswith("\\") and line[0] not in "#;":
+            problems.append(f"line continuation (a backslash at the end) in the unit: {line!r}")
     if settings.get("Restart") != ["always"]:
         problems.append(f"Restart is {settings.get('Restart')}; expected one line, always")
     timeout_s = params.get("FS_GCS_TIMEOUT")
@@ -145,8 +159,6 @@ def test_bd9_restart_delay_is_above_the_fc_failsafe_timeout() -> None:
     params = _baseline()
     unit_text = COMPANION_UNIT.read_text(encoding="utf-8")
     assert restart_delay_problems(unit_text, params) == []
-    delay_s = float(_service_settings(unit_text)["RestartSec"][0])
-    assert delay_s > params["FS_GCS_TIMEOUT"] + RESTART_MARGIN_S
 
 
 @pytest.mark.parametrize(
@@ -156,8 +168,13 @@ def test_bd9_restart_delay_is_above_the_fc_failsafe_timeout() -> None:
         ("RestartSec", "3", False),  # the timeout itself: the FC acts at 3.0 to 3.3 s
         ("RestartSec", "4.5", False),  # timeout plus margin exactly: not above
         ("RestartSec", "4.6", True),
-        ("RestartSec", "5s", True),
+        ("RestartSec", "5s", True),  # systemd reads these three as 5 s (B-F54)
+        ("RestartSec", "5 s", True),
+        ("RestartSec", "5sec", True),
         ("RestartSec", "500ms", False),  # not plain seconds: reported, not guessed
+        ("RestartSec", "\u0665", False),  # ARABIC-INDIC DIGIT FIVE: systemd uses 100 ms
+        # systemd joins the two lines: Environment gets the text and RestartSec is 100 ms.
+        ("Restart", "always\nEnvironment=A=1 \\", False),
         ("RestartSec", "5\nRestartSec=1", False),  # systemd uses the last line
         ("RestartSec", None, False),  # the systemd default is 100 ms
         ("RestartMaxDelaySec", "4", False),  # systemd would lower RestartSec to 4 s
