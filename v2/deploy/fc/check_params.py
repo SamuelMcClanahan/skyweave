@@ -221,11 +221,25 @@ cancel one another (B-F66)."""
 THR_BHV_CANCELS_LANDING = 2
 """``PILOT_THR_BHV`` bit 1: a high throttle stick cancels a landing (B-F72)."""
 
-RC_OPTIONS_BASELINE = 8736
-"""``RC_OPTIONS`` bits 5, 9 and 13, and no other bit (B-F86). Bit 0 makes the FC
-ignore the receiver: both stages of the stop are then dead. Bit 7 lets a channel
-be reversed. Bit 1 ("Ignore MAVLink Overrides") is the owner's open decision
-(B-F59, B-F73): if he says yes, this value and the baseline line become 8738."""
+RC_OPTIONS_BASELINE = 8738
+"""``RC_OPTIONS`` bits 1, 5, 9 and 13, and no other bit (B-F86, B-D14). Bit 0 makes
+the FC ignore the receiver: both stages of the stop are then dead. Bit 7 lets a
+channel be reversed. Bit 1 ("Ignore MAVLink Overrides", B-D14) makes the FC use no
+value of an ``RC_CHANNELS_OVERRIDE`` or ``MANUAL_CONTROL``: without it the Cubie's
+system ID can hold channel 7 low and channel 5 high against the radio (B-F73).
+
+No rule holds ``RC_OVERRIDE_TIME`` (B-F86, B-F90). With bit 1 the FC reads the
+receiver whatever the timeout is (4.7.0 source, ``RC_Channel::update``), so the
+value changes nothing that the FC flies. A file without bit 1 (a controller
+through a ground station) fails this rule, and must bring its own rule for the
+timeout."""
+
+GCS_BLOCK_GUIDED = 1 << 4
+"""``FLTMODE_GCSBLOCK`` bit 4: a MAVLink mode command cannot select GUIDED (B-D15). The
+bit number is the place of the mode in the list of ``Copter::gcs_mode_enabled`` (4.7.0
+source), not the mode number. The rule wants this bit and no other: the owner decided
+GUIDED only, and each other bit takes a mode away from a ground station (B-F91). RTL and
+LAND are not in the list, so no value can block them ([M10] needs both)."""
 
 FENCE_LOCKS_MODE = 1
 """``FENCE_OPTIONS`` bit 0: after a fence action the FC refuses each mode change
@@ -296,8 +310,9 @@ def _rc_options_value(p: dict[str, float]) -> str | None:
     v = p.get("RC_OPTIONS")
     if v != RC_OPTIONS_BASELINE:
         return (
-            f"RC_OPTIONS is {v}, expected {RC_OPTIONS_BASELINE} (bits 5, 9 and 13 only): a "
-            "different value can make the FC ignore the receiver or read a switch the other way"
+            f"RC_OPTIONS is {v}, expected {RC_OPTIONS_BASELINE} (bits 1, 5, 9 and 13 only): a "
+            "different value can make the FC ignore the receiver, take RC overrides from "
+            "MAVLink, or read a switch the other way"
         )
     return None
 
@@ -310,6 +325,23 @@ def _fence_keeps_modes_free(p: dict[str, float]) -> str | None:
         return (
             f"FENCE_OPTIONS {v:g} sets bit 0: after a fence action the FC would refuse LAND "
             "from the stage 1 switch"
+        )
+    return None
+
+
+def _gcs_cannot_select_guided(p: dict[str, float]) -> str | None:
+    v = p.get("FLTMODE_GCSBLOCK")
+    if v is None or v != int(v) or v < 0:
+        return f"FLTMODE_GCSBLOCK is {v}; the file must hold it, so that an old value cannot stay"
+    if not int(v) & GCS_BLOCK_GUIDED:
+        return (
+            f"FLTMODE_GCSBLOCK {v:g} has bit 4 clear: a MAVLink mode command could select "
+            "GUIDED and end a stage 1 landing"
+        )
+    if int(v) != GCS_BLOCK_GUIDED:
+        return (
+            f"FLTMODE_GCSBLOCK is {v:g}, expected {GCS_BLOCK_GUIDED} (bit 4, GUIDED, only): "
+            "only the GUIDED bit is decided (B-D15)"
         )
     return None
 
@@ -476,8 +508,8 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
     ("R22", "A high throttle stick does not cancel a landing (B-D12)", _landing_not_cancelled),
     (
         "R23",
-        "RC_OPTIONS is 8736: the FC reads the receiver, no switch is reversed (B-F86); "
-        "8738 only with the owner's yes to bit 1",
+        "RC_OPTIONS is 8738: the FC reads the receiver, ignores RC overrides (B-D14), "
+        "no switch is reversed (B-F86)",
         _rc_options_value,
     ),
     (
@@ -489,6 +521,11 @@ RULES: tuple[tuple[str, str, Callable[[dict[str, float]], str | None]], ...] = (
         "R25",
         "No RC option on a channel outside the channel plan (1 to 4, 9 to 16) (B-F86)",
         _no_stray_rc_option,
+    ),
+    (
+        "R26",
+        "MAVLink cannot select GUIDED: FLTMODE_GCSBLOCK is 16, the GUIDED bit only (B-D15)",
+        _gcs_cannot_select_guided,
     ),
 )
 """Project rules. A rule returns None (holds) or the reason it fails."""
