@@ -843,11 +843,28 @@ Messages tab is open.
 7. Stop the companion with `kill -9` and let systemd start it again:
    `sudo kill -9 "$(systemctl show -p MainPID --value skyweave-companion)"`.
    Pass: Mission Planner shows `GCS Failsafe` 2 to 3.5 s after the kill, and
-   `GCS Failsafe Cleared` only later, when the new process is up. Record the
-   time between the last log line of the old process and the first of the
-   new one (`journalctl -u skyweave-companion -o short-precise`). Pass: 5 s
-   or more (contract B-D9, section 11.6). Do it three times, then one time
-   with `sudo kill` (SIGTERM). A `systemctl restart` is a different case:
+   `GCS Failsafe Cleared` only later, when the new process is up. Then read
+   the delay from the log:
+
+   ```bash
+   sudo journalctl -u skyweave-companion -o short-precise --since=-2min \
+     | grep -E 'Main process exited|Scheduled restart job|skyweave-run: start:'
+   ```
+
+   systemd writes `Main process exited, code=killed, status=9/KILL` when the
+   process ends, and `Scheduled restart job` when the delay is over. The
+   launcher writes `skyweave-run: start:` when it starts the new process.
+   Pass: the `skyweave-run: start:` line is 5.0 s or more after the
+   `Main process exited` line (contract B-D9, section 11.6). With
+   `RestartSec=1` this time is near 1 s, so the check can fail. Do not use
+   the log lines of the companion itself for this time. The companion
+   writes lines at its start and for warnings only, so the time between its
+   lines also holds the time that the old process ran.
+   Do it three times. The second and third delays are longer (6.6 and
+   8.7 s). Then do it one time with `sudo kill` (SIGTERM). The process then
+   ends with exit code 0, and systemd writes no `Main process exited` line.
+   The pass line for that case is the FC messages only: `GCS Failsafe`,
+   then `GCS Failsafe Cleared`. A `systemctl restart` is a different case:
    it does not wait, and the FC can show nothing.
 8. Power the FC off and on with the Cubie off. No failsafe message and no
    `GCS failsafe on` pre-arm message must show.
@@ -944,7 +961,15 @@ In the 11 runs with a failsafe, `GCS Failsafe Cleared` came 0.04 to 0.28 s
 after the new heartbeat, and the FC stayed in RTL, armed. The launcher
 needed 1.05 to 1.36 s from its start to the first heartbeat on that machine.
 
-Not known without the board: the timing of the real systemd, the start time
-of the companion on the Cubie (it only adds to the gap), and the time the
-board needs to start again after a power loss (contract finding B-F53).
-Step 7 of 11.3 is the bench check.
+The FC acted 3.01 to 3.33 s after the last heartbeat. ArduCopter 4.7.0 does
+its ground-station failsafe check in its 3 Hz loop (source reading by the
+reviewer of this work, contract finding B-F54), so about 0.33 s after the
+timeout is the latest.
+
+The restart lines of the service file ran under a real systemd 255.4 on a
+development machine (contract finding B-F54): the delays were 5 s or more,
+and no timer fired early. Not known without the board: the systemd version
+of the board and this unit under it, the start time of the companion on the
+Cubie (it only adds to the gap), and the time the board needs to start
+again after a power loss (contract finding B-F53). Step 7 of 11.3 is the
+bench check.

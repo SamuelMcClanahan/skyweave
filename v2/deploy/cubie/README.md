@@ -315,8 +315,10 @@ So systemd starts the companion again only after `RestartSec=5`.
 The rule: `RestartSec` is more than `FS_GCS_TIMEOUT` plus 1.5 s. The gap
 between the last heartbeat of the old process and the first of the new one
 is `RestartSec` or more. The start time of the program adds to the gap.
-Nothing makes the gap shorter. The FC acts about 0.3 s after the timeout at
-the latest (SITL). The other 1.2 s is reserve.
+For a restart that systemd does by itself, nothing makes the gap shorter.
+The restarts that do not wait are in the table below. The FC acts about
+0.3 s after the timeout at the latest (SITL; its check runs at 3 Hz, finding
+B-F54). The other 1.2 s is reserve.
 
 SITL result (simulated, finding B-F52; a script took the place of systemd):
 with the 5 s delay the next heartbeat came 6.1 to 7.1 s after the last one
@@ -328,10 +330,21 @@ the old 1 s delay the gap was 2.2 s and the FC did nothing (2 runs).
   files and fails when the rule is broken.
 - Keep `RestartMaxDelaySec` above `RestartSec`. If it is smaller, systemd
   lowers `RestartSec` to it and writes a warning in the log.
-- systemd counts the new starts from the last `systemctl start` or
-  `restart`. A good start does not set the count back. After four new
-  starts each delay is 15 s. This and the table are from the systemd 255
-  source. No systemd ran this unit yet (finding B-F53).
+- systemd counts its new starts (`systemctl show -p NRestarts`). A good
+  run does not set the count back. After four new starts each delay is
+  15 s. A `systemctl restart`, or a `stop` and then a `start`, sets the
+  count back to 0 only if the process is in operation at that time. A
+  `restart` or `try-restart` during the wait starts the process at once
+  and keeps the count. `systemctl reset-failed skyweave-companion` sets
+  the count to 0. A count that is not set back only makes the next delays
+  longer. No delay is shorter than `RestartSec`.
+- The four lines ran under a real systemd 255.4 on a development machine:
+  the delays were about 5.1, 6.7, 8.8, 11.5 and 15.2 s. The shortest was
+  5.02 s, and no timer fired early (finding B-F54). The unit itself did
+  not run on the board yet (finding B-F53).
+- Write no line that ends with a backslash in the unit file. systemd joins
+  such a line with the next line. If that next line is `RestartSec=5`,
+  systemd uses its default of 100 ms. The test reports such a line.
 - `RestartSteps` and `RestartMaxDelaySec` need systemd 254 or newer. An
   older systemd ignores the two lines and uses 5 s each time. Find the
   version with `systemctl --version`.
@@ -345,6 +358,8 @@ see no loss:
 | `sudo systemctl restart skyweave-companion` | systemd stops the process and starts a new one at once. Use it only with the vehicle disarmed. On the ground the result is harmless |
 | `sudo systemctl stop`, then `start`, in less than 3 s | The same |
 | `install.sh` on a board in operation (section 9) | It does `systemctl try-restart`. The same |
+| `systemctl reload-or-restart`, `try-reload-or-restart` | The unit has no reload command, so these must act as a restart. Not verified |
+| A package tool that restarts services after an upgrade (`needrestart`, unattended upgrades) | It needs internet on the board. It is not known if the board image has such a tool. Not verified. Do not let the board upgrade packages with the vehicle armed |
 | A drop-in file in `/etc/systemd/system/skyweave-companion.service.d/` | It can set a different `RestartSec`. The test reads the repository file only |
 | A restart of the board (power, watchdog) | The time the board needs to start is not measured. It must be longer than 3 s |
 
@@ -365,8 +380,10 @@ systemctl show -p Restart -p RestartUSec -p RestartSteps -p RestartMaxDelayUSec 
 Pass: `Restart=always`, `RestartUSec=5s`, `RestartSteps=4`,
 `RestartMaxDelayUSec=15s`. If systemd is older than 254, the last two do
 not show; that is not a fault. Then do step 7 of section 11.3 of
-`v2/deploy/fc/README.md` (stop the process with `kill -9` and look at the
-FC messages and the times).
+`v2/deploy/fc/README.md`: stop the process with `kill -9`, look at the FC
+messages, and read the delay between systemd's `Main process exited` line
+and the launcher's `skyweave-run: start:` line. Do not use the companion's
+own log lines for the delay; that step tells why.
 
 ## 7. Bench checklist
 
@@ -572,14 +589,19 @@ Tested for the restart delay (B-D9, 2026-11-28), without the board:
 - The heartbeat gap in SITL with the real `companiond`, started by
   `skyweave-run`. A small script took the place of systemd there (findings
   B-F50 to B-F52 in `v2/docs/DRONE_CONTRACTS_D0.md`).
+- The four restart lines of the unit, with a stand-in program, under a
+  systemd 255.4 user manager on a development machine (2026-11-29, finding
+  B-F54): the delay sequence, `kill -9`, a clean exit, `systemctl restart`,
+  and the restart count.
 
 NOT tested:
 
 - The real board, its OS image and its kernel.
-- The restart delay under a real systemd: the times of section 6.1 come
-  from the systemd 255 source, not from a run. The systemd version on the
+- The companion unit itself under the system manager of the board (its
+  user, its environment file, the journal). The systemd version on the
   board is not known. The start time of the companion on the board is not
-  known (finding B-F53).
+  known (finding B-F53). The `journalctl` command of the bench check was
+  not run: the development machine has no journal.
 - The serial port, `--real-fc` and the `serial:` endpoint (the code is in
   work in parallel; the container used a TCP endpoint with no FC).
 - The camera, the udev rule with a real device, and the real percepd.

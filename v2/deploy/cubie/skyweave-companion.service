@@ -34,17 +34,21 @@ ExecStart=/opt/skyweave/bin/skyweave-run companion
 #
 # The gap between the last heartbeat of the old process and the first of the
 # new one is RestartSec or more. The start time of the program adds to it.
-# Nothing makes it shorter. Rule: RestartSec is more than FS_GCS_TIMEOUT plus
-# 1.5 s. The FC acts about 0.3 s after the timeout at the latest (SITL,
-# B-F33, B-F52). The other 1.2 s is reserve for what SITL cannot show. If
-# you change FS_GCS_TIMEOUT, change RestartSec too. The fast test
-# v2/tests/drone/test_f_companion_restart.py fails when the rule is broken.
+# For a restart that systemd does by itself, nothing makes it shorter. Rule:
+# RestartSec is more than FS_GCS_TIMEOUT plus 1.5 s. The FC acts about 0.3 s
+# after the timeout at the latest (SITL, B-F33, B-F52). The other 1.2 s is
+# reserve for what SITL cannot show. If you change FS_GCS_TIMEOUT, change
+# RestartSec too. The fast test v2/tests/drone/test_f_companion_restart.py
+# fails when the rule is broken. Write no line that ends with a backslash
+# in this file: systemd joins it with the next line.
 #
 # The delay grows from RestartSec to RestartMaxDelaySec in RestartSteps
 # steps (5, 6.6, 8.7, 11.4, then 15 s). It never goes below RestartSec.
 # RestartMaxDelaySec must stay above RestartSec: systemd lowers RestartSec
 # to it if it is smaller. A systemd before version 254 ignores the last two
-# lines and uses RestartSec each time. No systemd ran these lines yet (B-F53).
+# lines and uses RestartSec each time. These four lines ran under systemd
+# 255.4 on a development machine (B-F54). This unit did not run on the board
+# yet (B-F53).
 #
 # "systemctl restart" and install.sh do NOT wait this delay (README
 # section 6.1, B-F51). Do not use them while the vehicle is armed.
