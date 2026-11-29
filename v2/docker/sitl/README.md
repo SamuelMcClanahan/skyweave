@@ -133,8 +133,9 @@ prints `Core: Nehalem`.
 Not covered (E1-F35): arm64, CPUs without FMA, and the glibc math variant
 ([R3] across CPUs, E2a4-F10). On a CPU without FMA glibc picks another `exp`,
 and the fingerprint test gets a third hash (E1-F34); the pin does not touch
-glibc. Not verified: the image with the pin was not built or run, on this
-machine or on the Mac.
+glibc. The image with the pin was built and run on an x86-64 Linux machine: the
+drone fast tier passes in it. Not verified: the image under Rosetta on the
+Mac. Run `run.sh build` and `run.sh fast` there once.
 
 ## Without Docker on Linux x86-64
 
