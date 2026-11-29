@@ -1,0 +1,15 @@
+SKYWEAVE B-D13
+MODEL NOT TESTED
+BENCH: PROPS OFF
+=Props off/clear
+=SD up  (arm LOW)
+=SC up  (ALT_HOLD)
+=SA up  (appr LOW)
+=Throttle low
+SE = STOP BUTTON
+1 press  = LAND
+wait 2 s, then
+hold 0.5s=MOTOR OFF
+SD up=MOTOR OFF NOW
+Voice at start =
+latch set: wait 6 s
