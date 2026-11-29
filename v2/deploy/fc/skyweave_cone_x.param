@@ -31,9 +31,12 @@ SERIAL7_PROTOCOL,23
 SERIAL7_OPTIONS,0
 
 # --- 3. Radio: ExpressLRS (CRSF), channels and switches ---
-# RC_PROTOCOLS 512 = CRSF only. RC_OPTIONS 8736 = bits 5, 9 and 13.
+# RC_PROTOCOLS 512 = CRSF only. RC_OPTIONS 8738 = bits 1, 5, 9 and 13.
+# Bit 1 (contract B-D14): the FC ignores RC_CHANNELS_OVERRIDE and
+# MANUAL_CONTROL. The radio is the only stick and switch input, so a
+# Cubie fault cannot hold a stop channel against the radio.
 RC_PROTOCOLS,512
-RC_OPTIONS,8736
+RC_OPTIONS,8738
 RSSI_TYPE,3
 RCMAP_ROLL,1
 RCMAP_PITCH,2

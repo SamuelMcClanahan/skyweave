@@ -1,5 +1,6 @@
-"""F series: the pilot's emergency stop in two stages (decisions B-D10, B-D12 and B-D13,
-DRONE_CONTRACTS_D0.md §11.4; findings B-F46, B-F55 to B-F59, B-F65 to B-F74 and B-F86).
+"""F series: the pilot's emergency stop in two stages (decisions B-D10, B-D12, B-D13 and
+B-D14, DRONE_CONTRACTS_D0.md §11.4; findings B-F46, B-F55 to B-F59, B-F65 to B-F74, B-F86
+and B-F90).
 
 The setting lives in the FC parameter baseline (``v2/deploy/fc/skyweave_cone_x.param``).
 Stage 1 (B-D12): ``RC7_OPTION 18`` (LAND Mode), with ``FS_OPTIONS 24`` and
@@ -9,6 +10,7 @@ Nothing in fc_link changes, and nothing here writes a parameter: the SITL tests 
 lines to SITL in its launch defaults file ([F1]).
 
 Fast tier: lint rules R07, R08, R11 and R21 to R25 of ``check_params.py`` discriminate.
+R23 holds ``RC_OPTIONS`` 8738 since B-D14 (bit 1: the FC ignores RC overrides).
 Each fails on the values the baseline had before its decision and on near misses, and on
 nothing else.
 
@@ -23,7 +25,10 @@ itself after half of ``DISARM_DELAY``. Stage 1: the LAND switch in a GUIDED hove
 LAND; the landing continues when fc_link's heartbeat stops; the FC disarms by itself on
 the ground. The transmitter's series (B-D13): two series of the fixture
 ``f_radio_estop_sequences.json`` are played by name, and the FC must go to LAND when
-channel 7 goes high and stop the motors when channel 5 goes low.
+channel 7 goes high and stop the motors when channel 5 goes low. RC overrides (B-D14): a
+stand-in for a faulty Cubie on SERIAL1 (system 1) and a ground station (system 255) send
+``RC_CHANNELS_OVERRIDE`` that holds channel 7 low and channel 5 high; the override does not
+arm, and both stages act while the overrides run.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from typing import Any
 import pytest
 from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 
-from skyweave2.drone.fc_link import FcLink
+from skyweave2.drone.fc_link import FcLink, MavTransport
 from skyweave2.drone.sitl import PilotLink, SitlInstance, SitlPaths, free_instance
 from skyweave2.drone.types import FcRequest, FcRequestKind
 from skyweave2.drone.vehicle_state import LinkConfig
@@ -200,7 +205,7 @@ def test_bd12_lint_rules_discriminate(change: dict[str, float | None], rules: li
         ({"RC_OPTIONS": 8737.0}, ["R23"]),  # bit 0: the FC ignores the receiver, no stop at all
         ({"RC_OPTIONS": 8864.0}, ["R23"]),  # bit 7: a reversed switch reads low as high
         ({"RC_OPTIONS": 8740.0}, ["R23"]),  # bit 2: the receiver's failsafe bit is ignored
-        ({"RC_OPTIONS": 8738.0}, ["R23"]),  # bit 1: the owner's open decision, not yet a yes
+        ({"RC_OPTIONS": 8736.0}, ["R23"]),  # bit 1 gone: the FC takes RC overrides (B-D14)
         ({"RC_OPTIONS": 32.0}, ["R23"]),  # the firmware default: the CRSF bits are gone
         ({"RC_OPTIONS": None}, ["R23"]),  # not in the file: an old value on the FC stays
         # R24: after a fence action the mode stays free (bit 0 refuses LAND, B-F86).
@@ -222,6 +227,31 @@ def test_bd12_lint_rules_discriminate(change: dict[str, float | None], rules: li
 def test_bf86_lint_rules_discriminate(change: dict[str, float | None], rules: list[str]) -> None:
     """B-F86 (R23, R24, R25): each file that the review of PR #17 saw pass the lint now
     fails exactly its own rule, and a value that harms no stage fails none."""
+    assert _failing_rules(change) == rules
+
+
+@pytest.mark.parametrize(
+    ("change", "rules"),
+    [
+        # R23 after B-D14: 8738 exactly. The value before the decision fails.
+        ({"RC_OPTIONS": 8736.0}, ["R23"]),  # bit 1 gone: a Cubie fault can block both stages
+        ({"RC_OPTIONS": 34.0}, ["R23"]),  # bit 1 on the firmware default: the CRSF bits are gone
+        # Near misses: one more bit on 8738.
+        ({"RC_OPTIONS": 8739.0}, ["R23"]),  # bit 0: the FC ignores the receiver
+        ({"RC_OPTIONS": 8742.0}, ["R23"]),  # bit 2: the receiver's failsafe bit is ignored
+        ({"RC_OPTIONS": 8866.0}, ["R23"]),  # bit 7: a reversed switch reads low as high
+        ({"RC_OPTIONS": 8738.5}, ["R23"]),  # not a bitmask
+        # RC_OVERRIDE_TIME has no rule (B-F90): with bit 1 the FC uses no override value.
+        ({"RC_OVERRIDE_TIME": -1.0}, []),  # "never time out" (B-F86): no effect with bit 1
+        ({"RC_OVERRIDE_TIME": 0.0}, []),
+    ],
+)
+def test_bd14_lint_rule_r23_holds_the_override_bit(
+    change: dict[str, float | None], rules: list[str]
+) -> None:
+    """B-D14 (R23): the baseline holds ``RC_OPTIONS`` 8738 (bit 1, "Ignore MAVLink
+    Overrides"); 8736, the value before the decision, fails, and so does each value with
+    one bit more. ``RC_OVERRIDE_TIME`` fails no rule, because bit 1 makes it unused."""
     assert _failing_rules(change) == rules
 
 
@@ -324,6 +354,65 @@ class FcWatch:
 
     def modes_since(self, since_ms: int) -> list[str | None]:
         return [m for t, m in self.modes if t >= since_ms]
+
+
+CUBIE_SYSID, CUBIE_COMPID = 1, 191
+"""The system ID and component of fc_link's ``HEARTBEAT`` ([F1] (c), B-F3)."""
+
+OVERRIDE_HZ = 5.0
+"""The rate of the stand-in's overrides, as in B-F73."""
+
+
+def _override(ch5: int, ch7: int) -> Any:
+    """An ``RC_CHANNELS_OVERRIDE`` of channels 5 and 7 only. 65535 leaves channels 1 to 8
+    alone, 0 leaves channels 9 to 18 alone (MAVLink)."""
+    vals = [65535] * 8 + [0] * 10
+    vals[ARM_SWITCH_CHANNEL - 1], vals[LAND_SWITCH_CHANNEL - 1] = ch5, ch7
+    return mavlink2.MAVLink_rc_channels_override_message(1, 1, *vals)
+
+
+class CubieStandIn:
+    """A stand-in for a faulty Cubie on SERIAL1, where the Cubie is wired: it sends the
+    ``HEARTBEAT`` of fc_link (system 1, component 191) at 1 Hz, and what no code of ours
+    sends. Its heartbeat keeps the companion-loss failsafe quiet, as a live Cubie does."""
+
+    def __init__(self, endpoint: str) -> None:
+        self._transport = MavTransport(endpoint, timeout_s=5.0)
+        self._mav = mavlink2.MAVLink(None, srcSystem=CUBIE_SYSID, srcComponent=CUBIE_COMPID)
+        self._parser = mavlink2.MAVLink(None)
+        self._parser.robust_parsing = True
+        self.acks: list[tuple[int, int]] = []  # (command, result) of each COMMAND_ACK
+        self.override: Any = None  # sent at OVERRIDE_HZ while set
+        self.overrides_sent = 0
+        self._next_beat_s = 0.0
+        self._next_override_s = 0.0
+
+    def send(self, msg: Any) -> None:
+        self._transport.send(bytes(msg.pack(self._mav)))
+
+    def pump(self) -> None:
+        for msg in self._parser.parse_buffer(self._transport.recv()) or []:
+            if msg.get_type() == "COMMAND_ACK":
+                self.acks.append((int(msg.command), int(msg.result)))
+        now = time.monotonic()
+        if now >= self._next_beat_s:
+            self.send(
+                self._mav.heartbeat_encode(
+                    mavlink2.MAV_TYPE_ONBOARD_CONTROLLER,
+                    mavlink2.MAV_AUTOPILOT_INVALID,
+                    0,
+                    0,
+                    mavlink2.MAV_STATE_ACTIVE,
+                )
+            )
+            self._next_beat_s = now + 1.0
+        if self.override is not None and now >= self._next_override_s:
+            self.send(self.override)
+            self.overrides_sent += 1
+            self._next_override_s = now + 1.0 / OVERRIDE_HZ
+
+    def close(self) -> None:
+        self._transport.close()
 
 
 def _wait_fc(
@@ -723,5 +812,99 @@ def test_bd13_sitl_the_fc_follows_a_series_of_the_transmitter_fixture(
             assert t_first_land is not None
             assert watch.modes_since(t_first_land) == ["LAND"], watch.modes
     finally:
+        radio.close()
+        sitl.stop()
+
+
+@pytest.mark.slow
+@pytest.mark.sitl
+def test_bd14_sitl_rc_overrides_from_the_cubie_and_a_ground_station_block_no_stage(
+    sitl_paths: SitlPaths,
+) -> None:
+    """B-D14: with the baseline's lines as SITL defaults (``RC_OPTIONS`` 8738) and the radio
+    on SITL's RC input port, (1) an ``RC_CHANNELS_OVERRIDE`` of channel 5 to high from
+    system 1, on the ground in ALT_HOLD with the arm switch low, does not arm the vehicle,
+    and the FC reads channel 5 low from the radio all the time; (2) in a GUIDED hover,
+    overrides from system 1 (SERIAL1) and system 255 (SERIAL0) hold channel 7 low and
+    channel 5 high at 5 Hz, and while they run the LAND switch gives LAND, the landing
+    stays, and the arm switch low puts the motor outputs at their disarmed value. The FC
+    disarms by itself after half of ``DISARM_DELAY``.
+
+    Without bit 1 (8736) the FC takes the override from system 1 and both stages are blocked
+    (B-F73). It never takes the one from system 255: ``MAV_GCS_SYSID`` is 1 (B-F36). The
+    stand-in's heartbeat runs all the time. Times are FC time."""
+    lines = _sitl_lines()
+    assert lines["RC_OPTIONS"] == _check_params().RC_OPTIONS_BASELINE
+    half_delay_s = lines["DISARM_DELAY"] / 2.0
+    sitl = SitlInstance(sitl_paths, instance=free_instance(), extra_params=lines)
+    pilot = sitl.start(timeout_s=60.0)
+    radio = RcPort(sitl.instance)
+    watch = FcWatch(pilot)
+    cubie = CubieStandIn(sitl.companion_endpoint)
+    gcs: dict[str, Any] = {"override": None, "sent": 0, "next_s": 0.0}
+
+    def pump() -> None:
+        radio.pump()
+        cubie.pump()
+        now = time.monotonic()
+        if gcs["override"] is not None and now >= gcs["next_s"]:
+            pilot.send(gcs["override"])  # the ground station, system 255
+            gcs["sent"] += 1
+            gcs["next_s"] = now + 1.0 / OVERRIDE_HZ
+        watch.pump()
+
+    try:
+        ok = pilot.wait_for(
+            lambda: any("is using GPS" in s for s in pilot.statustext), EKF_GPS_TIMEOUT_S, pump
+        )
+        assert ok, f"EKF never used GPS; statustext: {pilot.statustext[-10:]}"
+        assert pilot.wait_for(lambda: pilot.mode == "ALT_HOLD", 10, pump), pilot.mode
+
+        # (1) On the ground, arm switch low: the Cubie's override of channel 5 arms nothing.
+        cubie.override = _override(SWITCH_HIGH_PWM, SWITCH_LOW_PWM)
+        t_on = watch.fc_ms
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.armed is True, 2.0) is False
+        cubie.override = None
+        assert cubie.overrides_sent >= 5, cubie.overrides_sent
+        ch5_on_ground = [v[ARM_SWITCH_CHANNEL - 1] for t, v in watch.rc if t >= t_on]
+        assert ch5_on_ground and max(ch5_on_ground) < SWITCH_LOW_BELOW, max(ch5_on_ground)
+        assert watch.armed_ms(True, 0) is None
+
+        disarmed_outputs = _fly_guided(pilot, radio, watch, pump, 5.0)
+
+        # (2) Overrides from both system IDs: channel 7 low and channel 5 high.
+        cubie.override = _override(SWITCH_HIGH_PWM, SWITCH_LOW_PWM)
+        gcs["override"] = _override(SWITCH_HIGH_PWM, SWITCH_LOW_PWM)
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode != "GUIDED", 1.0) is False
+
+        # Stage 1 while they run: LAND, in FC time from the FC's read of channel 7.
+        t_sent = watch.fc_ms
+        radio.set(LAND_SWITCH_CHANNEL, SWITCH_HIGH_PWM)
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode == "LAND", 3.0), pilot.mode
+        t_high = watch.channel_read_ms(LAND_SWITCH_CHANNEL, lambda v: v > SWITCH_HIGH_ABOVE, t_sent)
+        t_land = watch.mode_ms("LAND", t_sent)
+        assert t_high is not None and t_land is not None
+        assert 0 < t_land - t_high <= 1000, t_land - t_high
+        alt_at_land = watch.alt_m
+        # The landing stays while the overrides run (B-F73: an override ended it).
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.mode != "LAND", 2.0) is False
+        assert alt_at_land is not None and (watch.alt_m or 99.0) < alt_at_land, watch.alt_m
+
+        # Stage 2 while they run: the motor outputs at the disarmed value.
+        t_sent = watch.fc_ms
+        radio.set(ARM_SWITCH_CHANNEL, SWITCH_LOW_PWM)
+        assert _wait_fc(
+            pilot, watch, pump, lambda: watch.motors_ms(disarmed_outputs, t_sent) is not None, 3.0
+        ), watch.motors[-1]
+        t_low = watch.channel_read_ms(ARM_SWITCH_CHANNEL, lambda v: v < SWITCH_LOW_BELOW, t_sent)
+        t_stop = watch.motors_ms(disarmed_outputs, t_sent)
+        assert t_low is not None and t_stop is not None
+        assert 0 < t_stop - t_low <= 1000, t_stop - t_low
+        assert _wait_fc(pilot, watch, pump, lambda: pilot.armed is False, half_delay_s + 3.0)
+        assert {v for t, v in watch.motors if t >= t_stop} == {disarmed_outputs}
+        assert watch.modes_since(t_land) == ["LAND"], watch.modes
+        assert cubie.overrides_sent >= 25 and gcs["sent"] >= 20, (cubie.overrides_sent, gcs)
+    finally:
+        cubie.close()
         radio.close()
         sitl.stop()
