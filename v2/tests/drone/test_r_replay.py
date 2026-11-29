@@ -1014,7 +1014,7 @@ def test_r3_b_d11_arm_refused_then_accepted_launches_and_replays(tmp_path: Path)
 def test_r3_b_d11_recording_made_before_b_d11_with_a_refused_arm_replays_exactly(
     committed: list[str], committed_replay: ReplayResult
 ) -> None:
-    """[R3], [R2], B-D11, finding B-F62 (the E2a5-F6 precedent, not the B-F41
+    """[R3], [R2], B-D11, finding B-F62 (the B-F1 precedent, not the B-F41
     refusal): a recording made before B-D11 has no launch_arm_window_ms in
     meta.config.mission and reads as 0, the rule that code had. So the
     committed recording in which the arm was refused replays exactly: 5000 ms

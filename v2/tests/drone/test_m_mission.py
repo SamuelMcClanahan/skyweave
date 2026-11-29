@@ -1940,7 +1940,7 @@ def test_m12_b_d11_window_zero_is_the_rule_before_b_d11() -> None:
 
 
 def test_m12_b_d11_config_key_is_always_written_and_reads_as_zero_when_absent() -> None:
-    """[R2], B-D11 (finding B-F62; the precedent is E2a5-F6): meta.config
+    """[R2], B-D11 (finding B-F62; the precedent is B-F1, real_fc): meta.config
     always carries launch_arm_window_ms. A mission object without it (a
     recording made before B-D11) reads as 0, the old rule, and every other
     field keeps its value. The key takes no bool and no float."""
