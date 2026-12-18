@@ -1,0 +1,145 @@
+# The cone-tower X quad (V-F1, V-F6) for the full simulator.
+#
+# Every number here is Provisional. None is Measured. The rigid-body numbers
+# are the ones in harness/frames/cone_x.json (sources in its README.md). The
+# rest are placeholders that keep the model flyable until bench and flight
+# data replace them. See ../README.md for what each parameter does.
+schema: skyweave.fullsim.vehicle/1
+name: cone_x
+params:
+  # ---- rigid body -------------------------------------------------------
+  mass_kg:
+    value: 0.64
+    label: Provisional
+    source: "V-F6: CAD 0.527 kg + about 0.25 lb (frames/README.md)"
+  inertia_kg_m2:
+    value:
+      - [0.00271, 0.0, 0.0]
+      - [0.0, 0.00269, 0.0]
+      - [0.0, 0.0, 0.00241]
+    label: Provisional
+    source: "V-F6: CAD inertia scaled to 0.64 kg; products of inertia not yet given"
+  com_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: "reference point is the CAD centre of mass; the 11 mm sideways CAD offset (V-F6) is not in"
+  imu_pos_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: "no data: the FC position on the frame is not recorded"
+  # ---- propulsion -------------------------------------------------------
+  motor_pos_m:
+    value:
+      - [0.07425, 0.07425, 0.019]    # motor 1: front right
+      - [-0.07425, -0.07425, 0.019]  # motor 2: rear left
+      - [0.07425, -0.07425, 0.019]   # motor 3: front left
+      - [-0.07425, 0.07425, 0.019]   # motor 4: rear right
+    label: Provisional
+    source: "frames/cone_x.json: 105 mm arm at 45 deg, prop plane 19 mm below the CoM (V-F6)"
+  motor_axis:
+    value:
+      - [0.0, 0.0, -1.0]
+      - [0.0, 0.0, -1.0]
+      - [0.0, 0.0, -1.0]
+      - [0.0, 0.0, -1.0]
+    label: Provisional
+    source: "no motor tilt in CAD; not measured"
+  motor_spin_ccw:
+    value: [true, true, false, false]
+    label: Chosen
+    source: "ArduCopter quad X (FRAME_TYPE 1): motors 1 and 2 turn counter-clockwise"
+  pwm_min_us:
+    value: 1000
+    label: Provisional
+    source: "ArduCopter default output range"
+  pwm_max_us:
+    value: 2000
+    label: Provisional
+    source: "ArduCopter default output range"
+  cmd_min:
+    value: 0.15
+    label: Provisional
+    source: "frames/cone_x.json spin_min: command fraction where thrust starts"
+  cmd_max:
+    value: 0.95
+    label: Provisional
+    source: "frames/cone_x.json spin_max: command fraction where thrust stops rising"
+  ref_voltage_v:
+    value: 22.8
+    label: Provisional
+    source: "frames/cone_x.json refVoltage (6S at 3.8 V per cell)"
+  motor_table:
+    # command (0-1 between cmd_min and cmd_max), speed rad/s, thrust N, torque N m
+    value:
+      - [0.0, 0.0, 0.0, 0.0]
+      - [0.1, 425.3, 0.3256, 0.00423]
+      - [0.2, 646.9, 0.7532, 0.00979]
+      - [0.3, 844.2, 1.2827, 0.01668]
+      - [0.4, 1031.3, 1.9143, 0.02489]
+      - [0.5, 1212.8, 2.6478, 0.03442]
+      - [0.6, 1391.1, 3.4833, 0.04528]
+      - [0.7, 1567.2, 4.4208, 0.05747]
+      - [0.8, 1741.7, 5.4603, 0.07098]
+      - [0.9, 1915.1, 6.6018, 0.08582]
+      - [1.0, 2087.7, 7.8453, 0.10199]
+    label: Provisional
+    source: "placeholder: thrust 5 x weight / 4 at full command with the 0.65 expo curve (frames/README.md); speed from k_T 1.8e-6 N s^2 (guess); torque 0.013 m x thrust (guess). Replace with the thrust stand table"
+  motor_tau_up_s:
+    value: 0.03
+    label: Provisional
+    source: "guess for a 5 inch motor; no step test yet"
+  motor_tau_down_s:
+    value: 0.06
+    label: Provisional
+    source: "guess for a 5 inch motor; no step test yet"
+  rotor_inertia_kg_m2:
+    value: 6.0e-6
+    label: Provisional
+    source: "guess: 5.1 inch tri-blade plus motor bell"
+  prop_pitch_m:
+    value: 0.110
+    label: Provisional
+    source: "Gemfan 51433: 4.33 inch pitch"
+  inflow_gain:
+    value: 1.0
+    label: Provisional
+    source: "model form: thrust falls in a straight line to zero at the pitch speed; not measured"
+  rotor_drag_coef:
+    value: 4.0e-5
+    label: Provisional
+    source: "guess: about 0.15 N per m/s for the 4 rotors at hover speed"
+  # ---- aerodynamics -----------------------------------------------------
+  body_cda_m2:
+    value: [0.052, 0.052, 0.052]
+    label: Provisional
+    source: "x, y from frames/cone_x.json refSpd 14 m/s at refAngle 45 deg; z is a guess"
+  cp_pos_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: "no data: the tower's drag torque is not modelled until CAD or flight data gives the point"
+  rot_damping_nm_s:
+    value: [0.0022, 0.0022, 0.0019]
+    label: Provisional
+    source: "guess: about 0.8 1/s x inertia, near SITL's refRotRate 500 deg/s"
+  # ---- battery ----------------------------------------------------------
+  batt_v_full:
+    value: 25.2
+    label: Provisional
+    source: "6S at 4.2 V per cell"
+  batt_v_empty:
+    value: 19.8
+    label: Provisional
+    source: "6S at 3.3 V per cell"
+  batt_capacity_ah:
+    value: 1.3
+    label: Provisional
+    source: "frames/cone_x.json: 6S 1300 mAh"
+  batt_resistance_ohm:
+    value: 0.025
+    label: Provisional
+    source: "frames/cone_x.json refBatRes: about 4 mOhm per cell"
+  drive_efficiency:
+    value: 0.78
+    label: Provisional
+    source: "frames/README.md: motor + ESC 0.78"
+sitl_params: {}
