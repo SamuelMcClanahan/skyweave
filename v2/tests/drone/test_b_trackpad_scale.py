@@ -3,8 +3,8 @@ SIM-D4; findings SIM-F9 to SIM-F11 in DRONE_CONTRACTS_D0.md §11.7).
 
 Fast tier, no trackpad and no FC. The made-up trace is a rig at rest, a motor run and
 rest again, as the pad's samples would be. The tool must find the run's rise above the
-run's own tare, turn it into grams through the reference mass, and build the one command
-it may send to an FC: a motor test in percent, one motor, with a time limit.
+run's own tare, turn it into grams through the reference mass. The FC link and its one command are
+motor_bench's (``test_b_motor_bench.py``).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ TOOL = Path(__file__).resolve().parents[2] / "deploy" / "bench" / "trackpad_scal
 
 @pytest.fixture(scope="module")
 def tool() -> ModuleType:
+    sys.path.insert(0, str(TOOL.parent))  # the tool takes its FC link from motor_bench.py
     spec = importlib.util.spec_from_file_location("trackpad_scale", TOOL)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -67,14 +68,3 @@ def test_b_reference_mass_gives_grams_at_the_motor(tool: ModuleType) -> None:
 def test_b_no_touch_is_an_error_not_a_zero(tool: ModuleType) -> None:
     with pytest.raises(tool.ScaleError, match="only under a touch"):
         tool.still_value([])
-
-
-def test_b_the_only_fc_command_is_a_limited_motor_test(tool: ModuleType) -> None:
-    # MAV_CMD_DO_MOTOR_TEST: motor 3 of the test order, throttle type 0 (percent), 40 %,
-    # 4 s, one motor. The FC ends the run at the time limit by itself.
-    assert tool.MAV_CMD_DO_MOTOR_TEST == 209
-    assert tool.motor_test_fields("C", 40.0, 4.0) == (3.0, 0.0, 40.0, 4.0, 1.0, 0.0, 0.0)
-    for bad in (("E", 40.0, 4.0), ("A", 101.0, 4.0), ("A", 40.0, tool.MAX_RUN_S + 0.1),
-                ("A", 40.0, 0.0)):
-        with pytest.raises(tool.ScaleError):
-            tool.motor_test_fields(*bad)

@@ -156,12 +156,12 @@ by hand: the number must go up and come back.
 
 ### 5.2 The thrust test
 
-Close QGroundControl first: one program holds the FC's USB port. Find the
-port with `ls /dev/cu.usbmodem*`. Then, from `v2/`, one command for each
-motor (A, then B, C, D; the letters are the motor test's order):
+Close QGroundControl first: one program holds the FC's USB port. Then,
+from `v2/`, one command for each motor (A, then B, C, D; the letters are
+the motor test's order). `--fc auto` finds the FC's USB port:
 
 ```bash
-uv run --no-project --with pymavlink==2.4.50 --with pyserial python deploy/bench/trackpad_scale.py run --motor A --fc /dev/cu.usbmodemXXXX --out ../_local/bench/<date>/SC-05-thrust.csv
+uv run --no-project --with pymavlink==2.4.50 --with pyserial python deploy/bench/trackpad_scale.py run --motor A --fc auto --out ../_local/bench/<date>/SC-05-thrust.csv
 ```
 
 What it asks, in order:
@@ -202,6 +202,70 @@ moved to low since the FC started (`RC5_OPTION` 165). It refuses with
 `RC not calibrated` before the radio calibration. Percent is a straight
 line from `MOT_PWM_MIN` to `MOT_PWM_MAX`. The tool prints what the FC
 says; record it.
+
+### 5.3 The motor bench console (no thrust sensor)
+
+Samuel's first test of 2026-12-18: the vehicle fixed to a board with weight
+on it, the motors run one at a time, the AM32 data recorded. It gives motor
+speed against command, the voltage sag and the speed-up time. It gives no
+thrust: the thrust comes later from the maker's table at the same RPM, from
+the trackpad rig (section 5.2), or from the first hover.
+
+In QGroundControl first (section 4): save the parameters, set the session
+parameters, restart the FC. Then **quit QGroundControl**: one program holds
+the port. From `v2/`:
+
+```bash
+uv run --no-project --with pymavlink==2.4.50 --with pyserial python deploy/bench/motor_bench.py check
+```
+
+`check` only reads. It shows the session parameters against section 4, the
+battery voltage, whether ESC telemetry arrives (this needs the battery on
+the ESC), the motor outputs, the radio, and the logs on the FC's SD card.
+Its last lines say yes or NO for each. Go on when ESC telemetry says yes, or
+with the phone recording sound if it stays NO. "The FC writes a log now" is
+yes only if a log grew while the check looked; UNVERIFIED means that logs
+are on the card but none grew, so pull the card after the first run and
+look for a new file.
+
+```bash
+uv run --no-project --with pymavlink==2.4.50 --with pyserial python deploy/bench/motor_bench.py spin --out ../_local/bench/<date>
+```
+
+`spin` is a prompt:
+
+| Type | What happens |
+| --- | --- |
+| `A 10` | Motor A at 10 % for 4 s. RPM, voltage, current and output print twice per second |
+| `A 30 2` | The same at 30 % for 2 s. The limit is 5 s; the FC ends each run by itself |
+| `sweep A` | 10 to 100 % in steps of 10, with a question before each step |
+| `status` | The telemetry now |
+| `q` | End |
+| Ctrl-C in a run | Asks for 0 % |
+
+What it keeps, in the folder of `--out`:
+
+| File | Holds |
+| --- | --- |
+| `motor-runs.csv` | One row for each run: motor, percent, the FC's answer (`status`), settled RPM, lowest voltage, highest current, ESC temperature, output. A run that the FC refused has its row, with the refusal and no readings. A value that did not arrive in the last 0.5 s is empty, not the last number |
+| `motor-raw.csv` | Every sample of every run, 10 per second |
+| `motor-session-NN.tlog` | Every MAVLink message of the session. A ground station can open it |
+| On the FC's SD card | The `.bin` log, with `LOG_DISARMED` 1. Pull the card after the first run and look that the file is there |
+
+**The dashboard.** `spin` also opens a window, "SkyWeave motor bench",
+beside the terminal. It shows the same data live: each motor's speed,
+output and ESC temperature, the battery voltage and current, a chart of
+the last 60 s, the FC's attitude, the table of runs with the FC's answer,
+the FC's messages, and whether the session log grows. It only shows; the
+motors stay on the keyboard prompt. A stale value is a dash. `--no-ui`
+leaves it out. Without the window, the same page is at the address that
+`spin` prints.
+
+The first run of each motor is at 10 % with **no propeller**: it shows the
+motor's letter, its direction and that RPM arrives. Then the propeller, the
+weight and the runs. One motor at a time: the motor test has no way to run
+four at once, and four at full throttle is past what the battery should
+give.
 
 ## 6. Not captured now
 
