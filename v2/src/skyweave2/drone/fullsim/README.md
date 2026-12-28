@@ -80,6 +80,21 @@ Added on 2026-12-21 (decision SIM-D19), Provisional like the rest:
   step. Each frame holds where the balloon lies in the picture of the
   measured lens (`cal_20261221` with its distortion).
 
+Added on 2026-12-28 (finding SIM-F48), Provisional like the rest:
+
+- **[X12] Closed loop and sweep.** `loop.py`: `FullsimLoop` is the harness's
+  `ClosedLoop` ([S0]) with one change: SITL runs `--model JSON` against the
+  force model on the reference plant, in place of SITL's own physics. The
+  companion software, the scenario scripts, the camera boxes, the recording,
+  the replay and the scorecard are the harness's, unchanged. A `Variation`
+  scales mass, inertia, thrust, torque, motor lag and the two drags and moves
+  the centre of mass. Each run writes `plant.json` beside the scorecard: the
+  vehicle, its model ID, the variation, the FC settings and the bridge's
+  counters. `sweep.py` reads a plan file of ranges and flies the nominal
+  case, each range at its low and high end, each other camera timing, and
+  seeded random cases inside all ranges at once. It uses probe seeds only. A
+  sweep is a development result and never a gate run.
+
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
 0.734 kg and the published propeller numbers (SIM-F34). Its `fc_params` hold the
@@ -100,8 +115,16 @@ uv run python -m skyweave2.drone.fullsim check --seed 1
 # with wind: air that moves east at 4 m/s, gusts of 1 m/s, no landing (XF-8)
 uv run python -m skyweave2.drone.fullsim check --seed 1 --wind-ned 0 4 0 --gust-sigma 1 --no-land
 
+# one closed-loop run of a harness scenario on the reference plant ([X12])
+uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle cone_x_tmotor --out out/loop
+
+# the sweep over the assumptions: list the cases, then fly them
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_first.yaml --list
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_first.yaml --out out/sweep --jobs 4
+
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
+uv run pytest tests/drone/test_x_fullsim_loop.py tests/drone/test_x_fullsim_sweep.py   # fast, one slow test
 uv run pytest tests/drone/test_x_fullsim_sitl.py       # slow, needs SITL
 ```
 
@@ -362,8 +385,10 @@ log for that.
 
 ### 4. Not built yet
 
-Feeding the pictures to `percepd`, the detector, the closed loop with the
-intercept code, and the sweep runner. They wait for steps 1 to 3.
+Feeding the pictures to `percepd` and the detector. The closed loop with the
+intercept code and the sweep runner are built ([X12]), on the reference plant
+and with the harness's camera boxes; they do not use the pictures or PhysX
+yet.
 
 ## Findings (logged, not built around)
 
