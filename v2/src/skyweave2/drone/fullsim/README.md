@@ -82,10 +82,12 @@ Added on 2026-12-21 (decision SIM-D19), Provisional like the rest:
 
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
-0.734 kg and the published propeller numbers (SIM-F34). ArduCopter flies it, but
-not well: with the default rate gains it oscillates and climbs far above the
-commanded height, on both plants (SIM-F45). It needs its own FC gains, in its
-`fc_params`; none are set yet.
+0.734 kg and the published propeller numbers (SIM-F34). Its `fc_params` hold the
+control entries of the real FC's baseline file, so the simulated FC flies what
+the real one will. Without them it oscillated and climbed far above the
+commanded height on both plants (SIM-F45). The cause was SITL's default gyro
+filter of 20 Hz and not the rate gains, which stay at the firmware's defaults
+(SIM-F46).
 
 ## Commands
 
@@ -146,6 +148,13 @@ The check starts SITL with the operator's entries (`harness/environment.py`,
 `CONE_X`), and an entry here replaces the one of the same name. The report's
 `fc_params` lists what went in. These settings are for the simulator only. The
 real flight controller's file is `v2/deploy/fc/`.
+
+`cone_x_tmotor` carries 22 control entries of that file (motor spin and thrust
+curve, gyro and rate filters, acceleration limits, the vertical acceleration
+gains), and a test keeps their values equal to the file's. It also pins the yaw
+gains to the firmware's 0.18 and 0.018, because SITL's `copter.parm` puts 0.3
+and 0.02 there and the real FC has no such file. `cone_x` has no entries: it is
+the reference and keeps its ID.
 
 `SIM_*` names are refused here (they go under `sitl_params`), and so is a name
 that is not in `vehicles/fc_params_copter_4_7_0.txt`. That list was read from the
@@ -344,12 +353,12 @@ docker/isaac/fly.sh cone_x ~/isaac-cone_x.json       # the same flight in PhysX
 on the host. Compare the two reports: the runs of 2026-12-28 are in SIM-F45.
 The command ends with status 1 and a `FAIL:` line when the flight does not
 finish, or when height, drift, EKF error or speed is outside the limits of
-`check.problems`. An oscillation shows as `rate_p2p_max_dps` in the hover, the
-largest peak-to-peak body rate of the three axes; over 30 deg/s fails (Provisional,
-SIM-F45). `pwm_p2p_max_us` is the largest swing of one motor; it is not judged.
-Neither gives the frequency (the samples come at 20 Hz): read the FC log for that.
-Use `cone_x` to test the simulator. `cone_x_tmotor` fails on every plant until
-it has its own gains.
+`check.problems`. An oscillation shows in the hover as `rate_p2p_max_dps`, the
+largest peak-to-peak body rate of the three axes, and as `pwm_p2p_max_us`, the
+largest swing of one motor. Over 30 deg/s or over 100 us fails (Provisional,
+SIM-F45, SIM-F46): a slow oscillation shows in the rate, a fast one in the motors.
+Neither gives the frequency (the samples come at 20 Hz and 10 Hz): read the FC
+log for that.
 
 ### 4. Not built yet
 
@@ -422,6 +431,14 @@ intercept code, and the sweep runner. They wait for steps 1 to 3.
   recorded.
 - **XF-13** The balloon in PhysX is a rigid sphere with a collider. A hit
   moves it like a 12 g ball; it does not pop and does not deform.
+- **XF-19** A vehicle without `fc_params` flies SITL's own defaults: a 20 Hz gyro
+  filter, and from `copter.parm` yaw gains of 0.3 and 0.02. `cone_x` does, and
+  flies cleanly. For the more powerful `cone_x_tmotor` the 20 Hz filter alone was
+  enough for an 11 Hz oscillation (SIM-F46). A new vehicle file should take the
+  real FC's control entries from the start.
+- **XF-20** The check does not see an oscillation that grows slowly and stays
+  under both limits. Seen once, 2026-12-28: yaw at 6.5 times the default gain,
+  25 deg/s and 50 us at the end of the hover.
 - **XF-18** `fc_params` refuses some names that ArduCopter 4.7.0 does have,
   because ArduPilot does not list names behind a switch that is off. Seen
   2026-12-28: with `INS_HNTCH_ENABLE` 1 the binary lists 8 more

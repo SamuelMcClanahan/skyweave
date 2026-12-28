@@ -147,6 +147,27 @@ def test_x1_fc_params_load_and_leave_the_ids_of_vehicles_without_them() -> None:
     assert len(ids) == 3
 
 
+def test_x1_cone_x_tmotor_flies_the_real_baselines_control_entries() -> None:
+    """[X1], finding SIM-F46: the simulated FC of ``cone_x_tmotor`` flies the control entries
+    of the real FC's baseline file, with that file's values, so the two cannot drift apart
+    without a failing test. The gyro filter is the entry that matters: with SITL's own
+    20 Hz this vehicle oscillated (SIM-F45). The yaw gains are the only entries that the
+    baseline does not hold. ``cone_x`` has no entries and stays the reference."""
+    baseline: dict[str, float] = {}
+    path = Path(__file__).parents[2] / "deploy" / "fc" / "skyweave_cone_x.param"
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, value = line.split(",")[:2]
+            baseline[name.strip()] = float(value)
+    fc = load_model("cone_x_tmotor").fc_params
+    shared = set(fc) & set(baseline)
+    assert {name: fc[name] for name in shared} == {name: baseline[name] for name in shared}
+    assert set(fc) - shared == {"ATC_RAT_YAW_P", "ATC_RAT_YAW_I"}
+    assert fc["INS_GYRO_FILTER"] == baseline["INS_GYRO_FILTER"] > 20.0
+    assert len(shared) == 22
+    assert load_model("cone_x").fc_params == {}
+
+
 def test_x1_the_two_name_lists_do_not_overlap() -> None:
     """[X1]: a name belongs to one list, and the FC list has what the operator sets."""
     assert not any(name.startswith("SIM_") for name in known_fc_params())
@@ -482,13 +503,17 @@ def test_x6_a_flight_that_ends_but_flew_badly_is_not_a_pass() -> None:
     end. A hover far above the commanded height is a problem, so is one that oscillates at the
     right height, and so is an unfinished run. A report without the body rate is not a pass.
     The numbers are those of flights of 2026-12-28 on the reference plant."""
-    from skyweave2.drone.fullsim.check import HOVER_RATE_P2P_MAX_DPS, problems
+    from skyweave2.drone.fullsim.check import (
+        HOVER_PWM_P2P_MAX_US,
+        HOVER_RATE_P2P_MAX_DPS,
+        problems,
+    )
 
     good = {
         "completed": True,
         "stage": "done",
         "hover": {"alt_min_m": 9.93, "alt_max_m": 9.99, "drift_m": 0.04, "ekf_err_max_m": 0.05,
-                  "rate_p2p_max_dps": 0.7},
+                  "rate_p2p_max_dps": 0.7, "pwm_p2p_max_us": 2.0},
         "cruise": {"vn_mean_mps": 5.09, "alt_min_m": 9.98, "alt_max_m": 10.0},
     }  # fmt: skip
     assert problems(good) == []
@@ -497,7 +522,12 @@ def test_x6_a_flight_that_ends_but_flew_badly_is_not_a_pass() -> None:
     for rate, bad in ((HOVER_RATE_P2P_MAX_DPS, 0), (30.1, 1), (54.1, 1)):
         shaken = {**good, "hover": {**good["hover"], "rate_p2p_max_dps": rate}}
         assert [p.split()[1] for p in problems(shaken)] == ["rate_p2p_max_dps"] * bad
-    old = {**good, "hover": {k: v for k, v in good["hover"].items() if "rate" not in k}}
-    assert [p.split()[1] for p in problems(old)] == ["rate_p2p_max_dps"]
+    # SIM-F46: at 29 Hz the body rate stays small (12.5 deg/s) and the motors swing 232 us
+    for swing, bad in ((30.0, 0), (HOVER_PWM_P2P_MAX_US, 0), (173.0, 1), (232.0, 1)):
+        fast = {**good, "hover": {**good["hover"], "rate_p2p_max_dps": 12.5,
+                                  "pwm_p2p_max_us": swing}}  # fmt: skip
+        assert [p.split()[1] for p in problems(fast)] == ["pwm_p2p_max_us"] * bad
+    old = {**good, "hover": {k: v for k, v in good["hover"].items() if "p2p" not in k}}
+    assert [p.split()[1] for p in problems(old)] == ["rate_p2p_max_dps", "pwm_p2p_max_us"]
     lost = {"completed": False, "stage": "takeoff", "error": "timeout: climb"}
     assert problems(lost) == ["not completed: timeout: climb"]

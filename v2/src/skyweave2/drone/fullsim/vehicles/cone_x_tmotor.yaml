@@ -119,5 +119,31 @@ params:
   drive_efficiency: {value: 0.77, label: Provisional, source: 'SIM-F34: chosen with the torque so that the battery
       current of the model is T-Motor''s (34 A for each motor at 100 %)'}
 sitl_params: {}
-# ArduCopter settings of the FC that flies this vehicle (rate gains, MOT_*), each with value, label, source.
-fc_params: {}
+# The control entries of the real FC's baseline file, so that the simulated FC flies what the
+# real one will (SIM-F46). A test keeps the values equal to that file's. INS_GYRO_FILTER is the
+# one that matters: SITL's own 20 Hz made this vehicle oscillate (SIM-F45).
+fc_params:
+  MOT_SPIN_ARM: {value: 0.10, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_SPIN_MIN: {value: 0.15, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_SPIN_MAX: {value: 0.95, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_THST_EXPO: {value: 0.49, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_THST_HOVER: {value: 0.2, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_HOVER_LEARN: {value: 2, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_BAT_VOLT_MAX: {value: 25.2, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  MOT_BAT_VOLT_MIN: {value: 19.8, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  INS_GYRO_FILTER: {value: 74, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  INS_ACCEL_FILTER: {value: 10, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_RLL_FLTD: {value: 37, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_RLL_FLTT: {value: 37, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_PIT_FLTD: {value: 37, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_PIT_FLTT: {value: 37, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_YAW_FLTT: {value: 37, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_ACC_R_MAX: {value: 1674, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_ACC_P_MAX: {value: 1674, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_ACC_Y_MAX: {value: 314, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_THR_MIX_MAN: {value: 0.1, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_ANGLE_MAX: {value: 30, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  PSC_D_ACC_P: {value: 0.02, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  PSC_D_ACC_I: {value: 0.04, label: Provisional, source: "deploy/fc/skyweave_cone_x.param, the real FC's baseline (SIM-F46)"}
+  ATC_RAT_YAW_P: {value: 0.18, label: Provisional, source: "ArduCopter 4.7.0 firmware default, which the real FC has; SITL's copter.parm puts 0.3 here (SIM-F46)"}
+  ATC_RAT_YAW_I: {value: 0.018, label: Provisional, source: "ArduCopter 4.7.0 firmware default, which the real FC has; SITL's copter.parm puts 0.02 here (SIM-F46)"}

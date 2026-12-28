@@ -15,16 +15,15 @@ on a rented L40S (Brev, VM mode):
 | 1. Plant A/B check | Passes, same digits each time | SIM-F41 |
 | 2. Pictures | 11 of 13 scenes pass; the two with a low sun fail in the check, not the camera (XF-17) | SIM-F42, SIM-F43 |
 | 2b. Real trees | NVIDIA's models with `--assets` | SIM-F44 |
-| 3. Flight check | ArduCopter flies in PhysX as on the reference plant. `cone_x_tmotor` oscillates on both, because SITL's default gyro filter is 20 Hz | SIM-F45, SIM-F46 |
+| 3. Flight check | ArduCopter flies in PhysX as on the reference plant. `cone_x_tmotor` oscillated on both until it got the real FC's gyro filter | SIM-F45 to SIM-F47 |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
 
 ## Next
 
-1. Put the real FC baseline's control entries into `cone_x_tmotor`'s `fc_params`
-   and fly it on both plants (SIM-F46 lists the entries and what to expect). Add a
-   limit on the motor swing to `check.problems`.
+1. Done 2026-12-28: `cone_x_tmotor` flies the real FC baseline's control entries
+   and passes the flight check on both plants (SIM-F46, SIM-F47).
 2. Noise and blur by light level, so that dim scenes differ from bright ones (XF-14).
    It needs a bench record of the camera's noise against gain.
 3. The parts not built: pictures into `percepd`, the detector, the closed loop with the
@@ -44,7 +43,7 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 1. `CLAUDE.md`: the standing rules.
 2. `fullsim/README.md`: how the parts fit, the clauses, "GPU day", known gaps (`XF-`).
 3. `DRONE_CONTRACTS_D0.md` section 11.7: SIM-D10 and SIM-D13 to SIM-D19 (decisions);
-   SIM-F29 and SIM-F34 to SIM-F46 (what the code rests on, and the runs).
+   SIM-F29 and SIM-F34 to SIM-F47 (what the code rests on, and the runs).
 4. `ISAAC_SIM_SETUP_PLAN.md`: the longer plan. A proposal; it sanctions no work.
 
 ## Traps

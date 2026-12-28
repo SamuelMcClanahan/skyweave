@@ -43,6 +43,7 @@ CRUISE_MPS = 5.0
 CRUISE_S = 8.0
 VELOCITY_TYPE_MASK = 1479  # velocity and yaw rate used ([F6])
 HOVER_RATE_P2P_MAX_DPS = 30.0  # Provisional (SIM-F45): 0.7 calm, 9 in wind; 54 oscillates
+HOVER_PWM_P2P_MAX_US = 100.0  # Provisional (SIM-F46): up to 30 in wind; 173 and more oscillates
 
 
 class CheckError(RuntimeError):
@@ -272,8 +273,9 @@ def problems(report: Mapping[str, Any]) -> list[str]:
 
     ``completed`` only says that the script reached its end. The limits are those of
     ``tests/drone/test_x_fullsim_sitl.py`` that hold in calm air and in its wind,
-    and ``HOVER_RATE_P2P_MAX_DPS`` for an oscillation. A report from before that number
-    existed can be read, but it is not a pass: its rate comes out as ``nan``.
+    and ``HOVER_RATE_P2P_MAX_DPS`` and ``HOVER_PWM_P2P_MAX_US`` for an oscillation: a slow one
+    shows in the body rate, a fast one in the motors (SIM-F46). A report from before these
+    numbers existed can be read, but it is not a pass: they come out as ``nan``.
     """
     if not report["completed"]:
         return [f"not completed: {report.get('error', report['stage'])}"]
@@ -285,6 +287,7 @@ def problems(report: Mapping[str, Any]) -> list[str]:
         ("hover ekf_err_max_m", hover["ekf_err_max_m"], 0.0, 0.5),
         ("hover rate_p2p_max_dps", hover.get("rate_p2p_max_dps", math.nan),
          0.0, HOVER_RATE_P2P_MAX_DPS),
+        ("hover pwm_p2p_max_us", hover.get("pwm_p2p_max_us", math.nan), 0.0, HOVER_PWM_P2P_MAX_US),
         ("cruise vn_mean_mps", cruise["vn_mean_mps"], CRUISE_MPS - 0.5, CRUISE_MPS + 0.5),
         ("cruise alt_min_m", cruise["alt_min_m"], 9.5, 10.5),
         ("cruise alt_max_m", cruise["alt_max_m"], 9.5, 10.5),
