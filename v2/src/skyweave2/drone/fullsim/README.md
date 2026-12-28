@@ -79,8 +79,9 @@ Added on 2026-12-21 (decision SIM-D19), Provisional like the rest:
 
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
-0.734 kg and the published propeller numbers (SIM-F34). It has not flown
-with ArduCopter on any plant.
+0.734 kg and the published propeller numbers (SIM-F34). ArduCopter flies it, but
+not well: with the default rate gains it oscillates and climbs far above the
+commanded height, on both plants (SIM-F45). It needs its own FC gains.
 
 ## Commands
 
@@ -288,10 +289,16 @@ camera looks at the sky and must show a red disc). Then read the report:
 | --- | --- | --- |
 | `frames_with_balloon_seen` | 160 of 160 | 0: the camera looks the wrong way (mount rotation), or the picture is black (lights) |
 | `red_minus_truth_px_median` | under 3 | a constant offset of tens of pixels: lens, principal point or mount; mirrored motion: an axis sign |
-| `red_minus_truth_px_max` | near the median | grows as the balloon moves: the picture is one render late (the zero-delay experience did not load) |
-| `raw_mean_median` | 50 to 150 | set `INTENSITY_PER_LUX` in `scene_usd.py`; the same value for every light means the renderer's auto exposure is on |
+| `red_minus_truth_px_max` | near the median | grows as the balloon moves: the picture is one render late (`IsaacCamera.capture` renders twice for this, SIM-F42) |
+| `raw_mean_median` | 50 to 150 | `scene_usd.exposure` does not fit the scene. All lights are brought to one level on purpose (SIM-F42) |
 | `speed_against_real_time` | a number to record | under 0.1: render less often, or at a lower sample count |
 | balloon `range_m` over time | rises at 2.25 m/s | the balloon's load is not applied each step, or its gravity is on |
+
+With `--assets /work/assets` the forest gets NVIDIA's tree models and ground,
+and `sun_high` a photographed sky (SIM-F44). Get them once with
+`v2/docker/isaac/fetch-assets.sh` on the host (2.2 GB). Never commit them:
+their licence bars hosting them again. Run one Isaac Sim at a time: two on one
+cache folder hung (SIM-F42).
 
 Then run the other places and lights (`forest/sun_low`,
 `warehouse/indoor_dim`, and so on; `scenes.all_scenes` lists 13) and write
@@ -300,14 +307,21 @@ down each `raw_mean_median`.
 ### 3. Flight check
 
 SITL needs the pinned ArduCopter 4.7.0 on the same machine, in this repo's
-Python 3.10 environment (contract [F1]). Terminal 1, in the container:
-`./python.sh -m skyweave2.drone.fullsim serve --plant isaac --seed 1
---vehicle cone_x_tmotor`. Terminal 2, on the host in `v2/`: `uv run python
--m skyweave2.drone.fullsim check --external --seed 1 --speedup 1 --vehicle
-cone_x_tmotor`. Compare the report with the reference-plant report above.
-`cone_x_tmotor` has not flown with ArduCopter on any plant: run `check`
-without `--external` first, so a tuning fault of the new vehicle is not
-taken for an Isaac fault.
+Python 3.10 environment (contract [F1]). On the host:
+
+```bash
+v2/docker/isaac/setup-sitl.sh                        # once
+cd v2 && .venv/bin/python -m skyweave2.drone.fullsim check --seed 1 --speedup 1  # no GPU
+docker/isaac/fly.sh cone_x ~/isaac-cone_x.json       # the same flight in PhysX
+```
+
+`fly.sh` starts `serve --plant isaac` in the container and `check --external`
+on the host. Compare the two reports: the runs of 2026-12-28 are in SIM-F45.
+The command ends with status 1 and a `FAIL:` line when the flight does not
+finish, or when height, drift, EKF error or speed is outside the limits of
+`check.problems`. It does not look for oscillation: read the FC log for that.
+Use `cone_x` to test the simulator. `cone_x_tmotor` fails on every plant until
+it has its own gains.
 
 ### 4. Not built yet
 
@@ -349,17 +363,32 @@ intercept code, and the sweep runner. They wait for steps 1 to 3.
   `isaacsim.sensors.camera`. The adapter uses the Core Experimental API,
   the simulation and rendering managers, and the experimental RTX camera.
   Their calls were read in the v6.3.0 source on 2026-12-21 (SIM-F36). The
-  points that the source does not settle are marked `UNVERIFIED` in the
-  two files; the steps of "GPU day" check each one.
+  runs of 2026-12-28 settled the points that the source left open (SIM-F41,
+  SIM-F42).
 - **XF-9** The pictures have no motion blur and no exposure time: a
   render is an instant. The real camera exposed for about 9 ms indoors
   (SIM-F24). The renderer's settings for this were not confirmed.
+- **XF-14** All lights of one kind of place now give the same mean level, so
+  `dusk`, `overcast_dark` and `overcast` differ only in name, and so do the
+  three indoor lights. In the real camera a dim scene has more noise (gain) and
+  more blur (exposure time). No bench record of noise against gain exists, so
+  `sensor.py` does not model it. Until it does, no result here says anything
+  about dim light.
+- **XF-15** From the clearing, the camera that looks straight up sees no tree:
+  the nearest stands 25 m away. Trees enter the picture when the vehicle leans
+  or leaves the clearing. The smoke run in the forest therefore checks the sky.
+- **XF-16** With NVIDIA's models the crowns are wider than the spec's (which stay
+  as hidden colliders), so the vehicle can fly through leaves that it sees. The
+  leaves are opaque: against the sky they look darker than real leaves.
+- **XF-17** The smoke run finds the balloon by its red pixels. In a low sun the
+  lit side turns white, and the red part's middle moves 3 to 4 px away from the
+  sun. The balloon's whole outline stays within 1 px of the truth box.
 - **XF-10** The renderer runs with its default settings (real-time path
   tracing, DLSS). DLSS uses earlier frames, so a fast small target may
   smear or lag in the picture. The smoke report's pixel error shows it.
-- **XF-11** The forest is 1,319 trees as 3,957 separate prims, and the
-  warehouse has 104 rectangle lights. Neither was rendered; if a frame is
-  slow, instance the trees and use fewer, larger lamps.
+- **XF-11** Closed 2026-12-28: neither the 1,316 trees nor the warehouse's 104
+  lamps slow a frame much. A frame costs two renders, and a run with pictures
+  goes at about 0.07 of real time in every scene.
 - **XF-12** The camera sits at the vehicle's centre of mass in the
   simulator (`camera_pos_b` is zero). Its place on the tower is not
   recorded.

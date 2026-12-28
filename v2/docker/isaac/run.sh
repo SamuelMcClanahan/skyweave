@@ -29,6 +29,12 @@ for dir in "${dirs[@]}"; do
   fi
 done
 
+# NVIDIA's models from fetch-assets.sh, when they are there: --assets /work/assets
+assets=()
+if [[ -d "$HOME/nvidia-assets" ]]; then
+  assets=(-v "$HOME/nvidia-assets:/work/assets:ro")
+fi
+
 exec docker run --runtime=nvidia --name isaac --rm --gpus all --network host -u 1234:1234 \
   --entrypoint /isaac-sim/python.sh -w /isaac-sim -e ACCEPT_EULA=Y \
   -e NVIDIA_DRIVER_CAPABILITIES=all -e PYTHONPATH=/work/src \
@@ -40,6 +46,6 @@ exec docker run --runtime=nvidia --name isaac --rm --gpus all --network host -u 
   -v "$isaac_dir/config:/isaac-sim/.nvidia-omniverse/config" \
   -v "$isaac_dir/data:/isaac-sim/.local/share/ov/data" \
   -v "$isaac_dir/pkg:/isaac-sim/.local/share/ov/pkg" \
-  -v "$src:/work/src:ro" \
+  -v "$src:/work/src:ro" "${assets[@]}" \
   -v "$out_dir:/work/out" \
   nvcr.io/nvidia/isaac-sim:6.3.0 "$@"

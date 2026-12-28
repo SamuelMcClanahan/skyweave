@@ -1,50 +1,49 @@
-# Isaac Sim handoff: first run on a GPU machine
+# Isaac Sim handoff
 
-Written 2026-12-27 for the agent that works on the rented GPU instance. It
-says where things stand and where to look. It decides nothing: decisions are
-the `SIM-D` rows in `DRONE_CONTRACTS_D0.md` section 11.7.
-
-## The task
-
-Bring up the simulator in Isaac Sim 6.3 for the first time. Follow "GPU day"
-in `v2/src/skyweave2/drone/fullsim/README.md`, steps 0 to 3, in order:
-
-| Step | What it settles |
-| --- | --- |
-| 0. Machine | GPU, driver and container start; Isaac Sim's Python imports numpy and PyYAML |
-| 1. Plant A/B check | PhysX moves the vehicle as the no-GPU reference plant does; run twice, same digits |
-| 2. Pictures | The camera sees the balloon where the lens model puts it; the light level is set |
-| 3. Flight check | ArduCopter 4.7.0 SITL flies the vehicle, on the reference plant first, then in PhysX |
-
-Done means: each step passes, or its failure is written down with the output.
-Each point marked `UNVERIFIED` in `isaac_plant.py` and `isaac_world.py` is
-settled by one of these steps. Record results as new `SIM-F` rows.
+Written 2026-12-27, brought up to date on 2026-12-28 after the first run on a
+GPU machine. It says where things stand and where to look. It decides nothing:
+decisions are the `SIM-D` rows in `DRONE_CONTRACTS_D0.md` section 11.7.
 
 ## State
 
-Never run, by anyone: every line that calls Isaac Sim, any render, and any
-flight of `cone_x_tmotor`. The Isaac calls were written from the v6.3.0
-source. Expect some to be wrong.
+Steps 0 to 3 of "GPU day" in `v2/src/skyweave2/drone/fullsim/README.md` have run
+on a rented L40S (Brev, VM mode):
 
-Run on a Mac with no NVIDIA GPU: the fast tests, on the reference plant; the
-lines that write the USD stage, on a plain USD stage.
+| Step | Result | Finding |
+| --- | --- | --- |
+| 0. Machine | Works. Scripts in `v2/docker/isaac/` | SIM-F40 |
+| 1. Plant A/B check | Passes, same digits each time | SIM-F41 |
+| 2. Pictures | 11 of 13 scenes pass; the two with a low sun fail in the check, not the camera (XF-17) | SIM-F42, SIM-F43 |
+| 2b. Real trees | NVIDIA's models with `--assets` | SIM-F44 |
+| 3. Flight check | ArduCopter flies in PhysX as on the reference plant. `cone_x_tmotor` oscillates on both | SIM-F45 |
+
+To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
+`setup-sitl.sh`, then `fetch-assets.sh` for the trees.
+
+## Next
+
+1. FC gains for `cone_x_tmotor` (SIM-F45). A decision for Samuel: the vehicle file's
+   `sitl_params` takes only `SIM_*` entries today.
+2. Noise and blur by light level, so that dim scenes differ from bright ones (XF-14).
+   It needs a bench record of the camera's noise against gain.
+3. The parts not built: pictures into `percepd`, the detector, the closed loop with the
+   intercept code, the sweep runner.
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
 | Commands | `__main__.py` |
 | Vehicle, balloon and camera in Isaac Sim | `isaac_plant.py`, `isaac_world.py` |
-| Scenes (13, plain shapes) | `scenes.py`, `scene_usd.py` |
+| Scenes (13, plain shapes or NVIDIA's models) | `scenes.py`, `scene_usd.py` |
 | World loop, truth boxes, sensor step | `world.py`, `sensor.py` |
 | Force model and the no-GPU plant | `forces.py`, `rigid_body.py` |
 | ArduPilot lock step | `bridge.py`, `json_backend.py` |
-| Vehicle to use | `vehicles/cone_x_tmotor.yaml` (0.734 kg) |
 
 ## Read first
 
 1. `CLAUDE.md`: the standing rules.
 2. `fullsim/README.md`: how the parts fit, the clauses, "GPU day", known gaps (`XF-`).
 3. `DRONE_CONTRACTS_D0.md` section 11.7: SIM-D10 and SIM-D13 to SIM-D19 (decisions);
-   SIM-F29 and SIM-F34 to SIM-F38 (what the code rests on).
+   SIM-F29 and SIM-F34 to SIM-F45 (what the code rests on, and the runs).
 4. `ISAAC_SIM_SETUP_PLAN.md`: the longer plan. A proposal; it sanctions no work.
 
 ## Traps
@@ -53,8 +52,9 @@ lines that write the USD stage, on a plain USD stage.
   the status as `exit_code` (SIM-F38; `__main__._run` does this).
 - Two Pythons: Isaac Sim's own 3.12 in the container for the plant and the
   pictures; this repo's 3.10 on the host for SITL and `check`.
-- The light level per lux is a guess. The first pictures set
-  `INTENSITY_PER_LUX` in `scene_usd.py`.
+- Run one Isaac Sim at a time (SIM-F42). The SITL tests take instance 0 too, so do not
+  run them next to `fly.sh`.
+- NVIDIA's models never go into this public repository: their licence bars it (SIM-F44).
 - Tests that were failing before this work, on the Mac:
   `test_r3_vd9_recording_made_before_dw_replays_to_its_own_track_records`;
   `test_s11_s12_gate_worlds_and_e1_camera_output_are_unchanged` (depends on the
@@ -73,10 +73,4 @@ lines that write the USD stage, on a plain USD stage.
 ## Waiting on Samuel
 
 The Onshape assembly (centre of mass, drag areas), the held-out scenes, the
-detector's licence, and decisions on clauses [X1] to [X11]. None of them
-blocks steps 0 to 3.
-
-## Not built
-
-Pictures into `percepd`, the detector, the closed loop with the intercept
-code, and the sweep runner. They come after steps 1 to 3.
+detector's licence, the gains of SIM-F45, and decisions on clauses [X1] to [X11].

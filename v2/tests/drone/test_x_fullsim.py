@@ -398,3 +398,22 @@ def test_x_isaac_plant_is_importable_without_isaac_sim() -> None:
     import skyweave2.drone.fullsim.isaac_plant as isaac_plant
 
     assert isaac_plant.BODY_BOX_M[2] > 0.0
+
+
+def test_x6_a_flight_that_ends_but_flew_badly_is_not_a_pass() -> None:
+    """[X6], finding SIM-F45: a report's ``completed`` only says that the script reached its
+    end. A hover far above the commanded height is a problem, and so is an unfinished run.
+    The numbers are those of two flights of 2026-12-28 on the reference plant."""
+    from skyweave2.drone.fullsim.check import problems
+
+    good = {
+        "completed": True,
+        "stage": "done",
+        "hover": {"alt_min_m": 9.93, "alt_max_m": 9.99, "drift_m": 0.04, "ekf_err_max_m": 0.05},
+        "cruise": {"vn_mean_mps": 5.09, "alt_min_m": 9.98, "alt_max_m": 10.0},
+    }
+    assert problems(good) == []
+    high = {**good, "hover": {**good["hover"], "alt_min_m": 13.58, "alt_max_m": 29.66}}
+    assert len(problems(high)) == 2 and all("hover alt" in p for p in problems(high))
+    lost = {"completed": False, "stage": "takeoff", "error": "timeout: climb"}
+    assert problems(lost) == ["not completed: timeout: climb"]

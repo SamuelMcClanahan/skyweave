@@ -83,14 +83,17 @@ def _smoke(args: argparse.Namespace, model: VehicleModel) -> int:
         raise SystemExit("isaac-smoke needs --out DIR")
     place, _, light = args.scene.partition("/")
     spec = SceneSpec(place=place, light=light, seed=args.seed)
+    assets = None if args.assets is None else Path(args.assets)
     app = start_app(headless=not args.gui)
 
     def job() -> int:
         world = build_world(
             app, model, spec, physics_hz=args.physics_hz, balloon=BalloonModel(),
-            wind=_wind(args), sensor=SensorModel(), seed=args.seed,
+            wind=_wind(args), sensor=SensorModel(), seed=args.seed, assets=assets,
         )  # fmt: skip
-        report = smoke(world, spec, Path(args.out), seconds=args.seconds, pwm=args.pwm)
+        report = smoke(
+            world, spec, Path(args.out), seconds=args.seconds, pwm=args.pwm, assets=assets
+        )
         short = {k: v for k, v in report.items() if k != "frames"}
         print(json.dumps(short, indent=1, sort_keys=True))
         for problem in report["problems"]:
@@ -105,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("command", choices=("check", "serve", "plant-check", "isaac-smoke"))
     p.add_argument("--scene", default="field/overcast", help="isaac-smoke: place/light")
     p.add_argument("--out", default=None, help="isaac-smoke: folder for pictures and report")
+    p.add_argument("--assets", default=None, metavar="DIR",
+                   help="isaac-smoke: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
     p.add_argument("--seconds", type=float, default=2.0, help="isaac-smoke: simulated time")
     p.add_argument("--pwm", type=int, default=1000, help="isaac-smoke: all motors")
     p.add_argument("--vehicle", default="cone_x", help="packaged vehicle name or a YAML path")
@@ -137,8 +142,11 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_sitl(), model, instance=args.instance, speedup=args.speedup,
                 wind=_wind(args), physics_hz=args.physics_hz, land=not args.no_land,
             )  # fmt: skip
+        report["problems"] = check.problems(report)
         print(json.dumps(report, indent=1, sort_keys=True))
-        return 0 if report["completed"] else 1
+        for problem in report["problems"]:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1 if report["problems"] else 0
 
     if args.command == "isaac-smoke":
         return _smoke(args, model)

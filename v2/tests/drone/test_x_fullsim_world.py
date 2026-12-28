@@ -17,7 +17,16 @@ from skyweave2.drone.fullsim.bridge import Simulator
 from skyweave2.drone.fullsim.forces import GRAVITY_MSS, ForceModel
 from skyweave2.drone.fullsim.model import load_model
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
-from skyweave2.drone.fullsim.scene_usd import sun_rotation_deg
+from skyweave2.drone.fullsim.scene_usd import (
+    EXPOSED_INDOOR_LUX,
+    EXPOSED_SKY_LUX,
+    SUN_SHARE,
+    TREE_ASSETS,
+    TREE_SCALE,
+    exposure,
+    sun_rotation_deg,
+    tree_kinds,
+)
 from skyweave2.drone.fullsim.scenes import LIGHTS, PLACES, SceneSpec, all_scenes
 from skyweave2.drone.fullsim.sensor import SensorModel, frame_every_steps
 from skyweave2.drone.fullsim.world import ReferenceBalloonBody, World, sim_camera, truth_box
@@ -417,7 +426,7 @@ def test_x11_isaac_world_loads_without_isaac_sim_and_the_command_is_there() -> N
     """The Isaac side imports Isaac Sim only inside its functions, and nothing but numpy and
     PyYAML outside them, so it loads under Isaac Sim's own Python (README, "GPU day"). The
     command line knows ``isaac-smoke`` and refuses it without ``--out``. Nothing here runs
-    Isaac Sim: ``isaac_world`` and ``scene_usd`` have never executed."""
+    Isaac Sim (its own runs are in SIM-F41 to SIM-F45)."""
     import skyweave2.drone.fullsim.isaac_world as isaac_world
     from skyweave2.drone.fullsim.__main__ import main
 
@@ -640,3 +649,55 @@ def test_x_sim_f38_the_verdict_survives_isaac_sims_close(
     out = capsys.readouterr()
     assert said in out.out + out.err
 
+
+def test_x10_exposure_brings_every_light_to_what_an_8_bit_picture_can_hold() -> None:
+    """[X10], finding SIM-F42: the scenes span 50 to 100,000 lux and the renderer gives 8
+    bits, so the light that the up-looking camera sees is brought to one level for each
+    kind of place, and a darker scene gets a longer exposure."""
+    lights = {spec.light_state.name: spec.light_state for spec in all_scenes(seed=1)}
+    assert max(x.illuminance_lux for x in lights.values()) / min(
+        x.illuminance_lux for x in lights.values()
+    ) > 255.0
+    for light in lights.values():
+        exposed = light.illuminance_lux * exposure(light)
+        if light.indoor:
+            assert exposed == pytest.approx(EXPOSED_INDOOR_LUX)
+        else:
+            sky = exposed if light.sun_elevation_deg is None else exposed * (1.0 - SUN_SHARE)
+            assert sky == pytest.approx(EXPOSED_SKY_LUX)
+    assert exposure(lights["indoor_dim"]) > exposure(lights["indoor_bright"])
+    assert exposure(lights["dusk"]) > exposure(lights["overcast"])
+
+
+def test_x11_the_balloons_skin_is_a_closed_ball_that_faces_outward() -> None:
+    """[X11], finding SIM-F42: the picture's balloon must be as wide as the truth box says
+    (a USD sphere renders as a coarse polygon), and its faces must point outward."""
+    from skyweave2.drone.fullsim.isaac_world import _smooth_ball
+
+    points, normals, counts, indices = _smooth_ball(0.14)
+    assert np.allclose(np.linalg.norm(points, axis=1), 0.14)
+    faces = np.asarray(indices).reshape(-1, 4)
+    assert len(counts) == len(faces) and set(counts) == {4}
+    assert set(faces.ravel()) == set(range(len(points)))
+    # The narrowest view of the ball: how far a flat patch's middle lies inside the radius.
+    middles = points[faces].mean(axis=1)
+    assert np.linalg.norm(middles, axis=1).min() > 0.995 * 0.14
+    a, b, c, d = (points[faces[:, i]] for i in range(4))
+    outward = np.einsum("ij,ij->i", np.cross(c - a, d - b), middles)
+    assert (outward > 0.0).all()
+    assert np.allclose(np.linalg.norm(normals, axis=1), 1.0)
+
+
+def test_x10_each_forest_tree_gets_a_model_of_its_own_height() -> None:
+    """[X10], finding SIM-F44: a model stands at each tree's place with the tree's height,
+    no leaf is scaled out of proportion, the choice repeats for a seed, and every model
+    is used."""
+    spec = SceneSpec(place="forest", light="overcast", seed=1)
+    kinds = tree_kinds(spec)
+    assert len(kinds) == len(spec.trees())
+    for tree, (name, scale, _turn) in zip(spec.trees(), kinds, strict=True):
+        assert scale * TREE_ASSETS[name] == pytest.approx(tree.height_m)
+        assert TREE_SCALE[0] <= scale <= TREE_SCALE[1]
+    assert kinds == tree_kinds(SceneSpec(place="forest", light="dusk", seed=1))
+    assert kinds != tree_kinds(SceneSpec(place="forest", light="overcast", seed=2))
+    assert {name for name, _scale, _turn in kinds} == set(TREE_ASSETS)

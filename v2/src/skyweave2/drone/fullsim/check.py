@@ -245,6 +245,27 @@ def fly(pilot: PilotLink, *, home: str = DEFAULT_HOME, land: bool = True) -> dic
     return report
 
 
+def problems(report: Mapping[str, Any]) -> list[str]:
+    """Why a report is not a good flight; empty when it is ([X6]).
+
+    ``completed`` only says that the script reached its end. The limits are those of
+    ``tests/drone/test_x_fullsim_sitl.py`` that hold in calm air and in its wind.
+    """
+    if not report["completed"]:
+        return [f"not completed: {report.get('error', report['stage'])}"]
+    hover, cruise = report["hover"], report["cruise"]
+    rows = (
+        ("hover alt_min_m", hover["alt_min_m"], 9.7, 10.3),
+        ("hover alt_max_m", hover["alt_max_m"], 9.7, 10.3),
+        ("hover drift_m", hover["drift_m"], 0.0, 1.5),
+        ("hover ekf_err_max_m", hover["ekf_err_max_m"], 0.0, 0.5),
+        ("cruise vn_mean_mps", cruise["vn_mean_mps"], CRUISE_MPS - 0.5, CRUISE_MPS + 0.5),
+        ("cruise alt_min_m", cruise["alt_min_m"], 9.5, 10.5),
+        ("cruise alt_max_m", cruise["alt_max_m"], 9.5, 10.5),
+    )
+    return [f"{k} {v:.2f} not in [{lo}, {hi}]" for k, v, lo, hi in rows if not lo <= v <= hi]
+
+
 def run_reference(
     paths: SitlPaths,
     model: VehicleModel,

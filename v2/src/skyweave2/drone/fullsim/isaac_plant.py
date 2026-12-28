@@ -172,6 +172,8 @@ class IsaacPlant:
             prim.CreateAttribute(name, kind).Set(value)
 
         box = UsdGeom.Cube.Define(stage, VEHICLE_PATH + "/collision")
+        # This shape is a collision proxy. The flight camera is inside it.
+        box.MakeInvisible()
         box.CreateSizeAttr(1.0)
         UsdGeom.Xformable(box.GetPrim()).AddScaleOp().Set(Gf.Vec3f(*BODY_BOX_M))
         UsdPhysics.CollisionAPI.Apply(box.GetPrim())

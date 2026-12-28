@@ -1,9 +1,7 @@
 """The world of ``world.py`` in Isaac Sim: scene, balloon, camera ([X11]).
 
-NOT RUN. Like ``isaac_plant.py``, this file was written on a machine with no
-NVIDIA GPU, against the source of Isaac Sim at tag v6.3.0 (finding SIM-F36).
-The first run is ``python -m skyweave2.drone.fullsim isaac-smoke``
-(README.md, "GPU day"), after the plant A/B check has passed.
+First run on 2026-12-28 on Isaac Sim 6.3.0 (findings SIM-F42 and SIM-F44), with
+``python -m skyweave2.drone.fullsim isaac-smoke`` (README.md, "GPU day").
 
 What it adds to ``isaac_plant.IsaacPlant`` (the vehicle in PhysX):
 
@@ -18,7 +16,7 @@ What it adds to ``isaac_plant.IsaacPlant`` (the vehicle in PhysX):
 Order matters at start: the stage (vehicle, scene, balloon, camera) is
 complete before the timeline plays. :func:`build_world` keeps that order.
 
-Each line that no source confirms is marked ``UNVERIFIED``. The smoke run
+The smoke run
 checks the camera as a whole: it finds the red balloon in each picture and
 compares its place with the truth box, which ``world.py`` computes from the
 lens model alone. A wrong mount rotation, lens, principal point or a late
@@ -47,6 +45,7 @@ from skyweave2.drone.fullsim.frames import (
     usd_camera_rotation,
 )
 from skyweave2.drone.fullsim.model import VehicleModel
+from skyweave2.drone.fullsim.scene_usd import exposure
 from skyweave2.drone.fullsim.scenes import SceneSpec
 from skyweave2.drone.fullsim.sensor import SensorModel
 from skyweave2.drone.fullsim.world import FrameRecord, World, red_centre, sim_camera
@@ -62,21 +61,82 @@ SMOKE_MAX_MEDIAN_PX = 3.0  # red balloon to truth box, median over the run
 SMOKE_MAX_PX = 10.0  # the same, worst frame
 
 
+def _balloon_material(stage: Any, prim: Any) -> None:
+    """Provisional thin latex shell. The upward view sees daylight through both walls."""
+    from pxr import Gf, Sdf, UsdShade
+
+    material = UsdShade.Material.Define(stage, "/World/looks/balloon")
+    shader = UsdShade.Shader.Define(stage, "/World/looks/balloon/surface")
+    shader.SetSourceAsset(Sdf.AssetPath("OmniSurface.mdl"), "mdl")
+    shader.SetSourceAssetSubIdentifier("OmniSurface", "mdl")
+    for name in ("diffuse_reflection_color", "specular_transmission_color"):
+        shader.CreateInput(name, Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*BALLOON_COLOUR))
+    shader.CreateInput("thin_walled", Sdf.ValueTypeNames.Bool).Set(True)
+    shader.CreateInput("enable_specular_transmission", Sdf.ValueTypeNames.Bool).Set(True)
+    shader.CreateInput("specular_transmission_weight", Sdf.ValueTypeNames.Float).Set(0.9)
+    shader.CreateInput("specular_reflection_roughness", Sdf.ValueTypeNames.Float).Set(0.45)
+    material.CreateSurfaceOutput("mdl").ConnectToSource(shader.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
+
+
+def _smooth_ball(radius: float) -> tuple[np.ndarray, np.ndarray, list[int], list[int]]:
+    """Points, normals, face sizes and face indices of a ball of 64 by 32 patches."""
+    around, down = 64, 32
+    theta = np.linspace(0.0, np.pi, down + 1)[:, None]
+    phi = np.arange(around)[None, :] * (2.0 * np.pi / around)
+    normals = np.stack(
+        [np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta) + 0.0 * phi],
+        axis=-1,
+    ).reshape(-1, 3)
+    faces = [
+        (i * around + j, (i + 1) * around + j, (i + 1) * around + k, i * around + k)
+        for i in range(down)
+        for j, k in ((j, (j + 1) % around) for j in range(around))
+    ]
+    return radius * normals, normals, [4] * len(faces), [v for face in faces for v in face]
+
+
 def add_balloon_prim(
     stage: Any, model: BalloonModel, pos_enu: np.ndarray, *, air_density: float
 ) -> None:
-    """A sphere with the balloon's size and its engine mass, gravity off (plain USD)."""
-    from pxr import Gf, Sdf, UsdGeom, UsdPhysics
+    """The balloon as a rigid body with its engine mass, gravity off (plain USD).
 
-    sphere = UsdGeom.Sphere.Define(stage, BALLOON_PATH)
-    sphere.CreateRadiusAttr(model.diameter_m / 2.0)
-    sphere.CreateDisplayColorAttr([Gf.Vec3f(*BALLOON_COLOUR)])
-    xf = UsdGeom.Xformable(sphere.GetPrim())
+    Two children: a sphere that only collides, and a smooth mesh that only shows. The
+    renderer draws a USD sphere as a coarse polygon, 3 px too narrow at 6 m (SIM-F42).
+    """
+    from pxr import Gf, Sdf, UsdGeom, UsdPhysics, Vt
+
+    radius = model.diameter_m / 2.0
+    xf = UsdGeom.Xform.Define(stage, BALLOON_PATH)
     xf.AddTranslateOp().Set(Gf.Vec3d(*(float(c) for c in pos_enu)))
     xf.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(1.0, 0.0, 0.0, 0.0))
-    prim = sphere.GetPrim()
+    prim = xf.GetPrim()
+
+    collider = UsdGeom.Sphere.Define(stage, BALLOON_PATH + "/collision")
+    collider.CreateRadiusAttr(radius)
+    collider.MakeInvisible()
+    UsdPhysics.CollisionAPI.Apply(collider.GetPrim())
+
+    points, normals, counts, indices = _smooth_ball(radius)
+    skin = UsdGeom.Mesh.Define(stage, BALLOON_PATH + "/skin")
+    skin.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points.astype(np.float32)))
+    skin.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(normals.astype(np.float32)))
+    skin.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    skin.CreateFaceVertexCountsAttr(counts)
+    skin.CreateFaceVertexIndicesAttr(indices)
+    skin.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    skin.CreateDisplayColorAttr([Gf.Vec3f(*BALLOON_COLOUR)])
+    _balloon_material(stage, skin.GetPrim())
+
     UsdPhysics.RigidBodyAPI.Apply(prim)
-    UsdPhysics.CollisionAPI.Apply(prim)
+    # PhysX reads disableGravity at first play, before the runtime RigidPrim
+    # handle exists. Plain USD builds can still author the named attributes.
+    try:
+        from pxr import PhysxSchema
+    except ImportError:
+        pass
+    else:
+        PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
     UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(float(model.body_mass_kg(air_density)))
     for name, kind, value in (
         ("physxRigidBody:disableGravity", Sdf.ValueTypeNames.Bool, True),
@@ -154,11 +214,11 @@ class IsaacCamera:
         self.model = camera
         lens = "omni:lensdistortion:opencvPinhole:"
         k1, k2, p1, p2, k3 = (float(c) for c in camera.dist)  # OpenCV order ([V-D11])
-        # UNVERIFIED: that cx, cy count from the centre of the top-left pixel, as [C2]
-        # and OpenCV do. A corner convention would shift the picture by half a pixel.
+        # [C2] counts from the first pixel centre. RTX counts from the image
+        # corner (checked with a target on the optical axis, SIM-F42).
         attributes = {
             lens + "fx": float(camera.f_px), lens + "fy": float(camera.f_px),
-            lens + "cx": float(camera.cx), lens + "cy": float(camera.cy),
+            lens + "cx": float(camera.cx) + 0.5, lens + "cy": float(camera.cy) + 0.5,
             lens + "k1": k1, lens + "k2": k2, lens + "p1": p1, lens + "p2": p2, lens + "k3": k3,
             lens + "k4": 0.0, lens + "k5": 0.0, lens + "k6": 0.0,
             lens + "imageSize": Gf.Vec2i(int(camera.width), int(camera.height)),
@@ -177,18 +237,18 @@ class IsaacCamera:
         # The camera is a child of the vehicle. The constructor also writes a world
         # pose, so the local pose is written once more (SIM-F36).
         self._camera.set_local_poses(translations=translation, orientations=orientation)
-        # UNVERIFIED: whether the lens schema's fx, fy replace the USD focal length.
-        # Both say the same, so either way the picture has the model's focal length.
+        # The OpenCV schema controls projection (SIM-F42). Keep USD optics
+        # consistent for readers that ignore the schema.
         focal, h_aperture, v_aperture = usd_camera_optics(camera.f_px, camera.width, camera.height)
         usd = UsdGeom.Camera(prim)
         usd.CreateFocalLengthAttr().Set(float(focal))
         usd.CreateHorizontalApertureAttr().Set(float(h_aperture))
         usd.CreateVerticalApertureAttr().Set(float(v_aperture))
         usd.CreateClippingRangeAttr().Set(Gf.Vec2f(0.02, 5000.0))
-        # The sensor step (sensor.py) owns exposure. UNVERIFIED: this setting's path
-        # (seen only in other projects' code). If every light gives the same mean
-        # level in the smoke report, the renderer's auto exposure is still on.
+        # Exposure gain belongs to sensor.py. Raw levels vary with light (SIM-F42).
         carb.settings.get_settings().set("/rtx/post/histogram/enabled", False)
+        # Reinhard preserves the shadow detail on the underside of the balloon.
+        carb.settings.get_settings().set_int("/rtx/post/tonemap/op", 2)
         self._sensor = CameraSensor(
             self._camera, resolution=(int(camera.height), int(camera.width)), annotators=["rgb"]
         )
@@ -197,14 +257,14 @@ class IsaacCamera:
     def capture(self) -> np.ndarray:
         """Render now and return the picture, ``(height, width, 3)`` ``uint8``.
 
-        ``RenderingManager.render()`` updates the app with physics held, and Isaac
-        Sim's own frame-delay test shows that a render brings the bodies' poses of the
-        last physics step to the renderer. UNVERIFIED: that the picture which comes
-        back is of this render and not of an earlier one (the zero-delay experience
-        of ``isaac_plant.start_app`` is there for that).
+        On Isaac Sim 6.3 the first RGB read after a pose change still shows
+        the previous pose, even in the zero-delay experience (SIM-F42).
+        Render twice with physics held. Only the second read is current.
         """
         from isaacsim.core.rendering_manager import RenderingManager
 
+        RenderingManager.render()
+        self.renders += 1
         for _ in range(self.WARM_UP_RENDERS):
             RenderingManager.render()
             self.renders += 1
@@ -228,8 +288,10 @@ def build_world(
     sensor: SensorModel | None = None,
     render: bool = True,
     seed: int = 0,
+    assets: Path | None = None,
 ) -> World:
-    """Vehicle, scene, balloon and camera in one stage, ready to step."""
+    """Vehicle, scene, balloon and camera in one stage, ready to step. ``assets`` as in
+    ``scene_usd.build_scene``."""
     import omni.usd
 
     from skyweave2.drone.fullsim.isaac_plant import IsaacPlant
@@ -239,7 +301,7 @@ def build_world(
     camera = sim_camera()
     plant = IsaacPlant(app, model, physics_hz=physics_hz, gravity=env.gravity)
     stage = omni.usd.get_context().get_stage()
-    build_scene(stage, spec, ground_path=GROUND_PATH)
+    build_scene(stage, spec, ground_path=GROUND_PATH, assets=assets)
     body = None
     if balloon is not None:
         body = IsaacBalloonBody(
@@ -341,7 +403,15 @@ def judge(rows: list[dict[str, Any]], expected_frames: int) -> list[str]:
     return problems
 
 
-def smoke(world: World, spec: SceneSpec, out_dir: Path, *, seconds: float, pwm: int) -> dict:
+def smoke(
+    world: World,
+    spec: SceneSpec,
+    out_dir: Path,
+    *,
+    seconds: float,
+    pwm: int,
+    assets: Path | None = None,
+) -> dict:
     """Step the world with all motors at ``pwm`` and write what the camera saw.
 
     The report's ``passed`` and ``problems`` are :func:`judge`'s verdict; the command
@@ -354,9 +424,8 @@ def smoke(world: World, spec: SceneSpec, out_dir: Path, *, seconds: float, pwm: 
       truth box. A few pixels at most is right. A large constant value is a wrong
       mount, lens or principal point; a value that grows with the balloon's speed
       across the picture is a late picture.
-    - ``raw_mean``: the mean level before the sensor step. Use it to set
-      ``scene_usd.INTENSITY_PER_LUX`` (far from 50 to 150 means the lights are too
-      weak or too strong for the renderer's exposure).
+    - ``raw_mean``: the mean level before the sensor step. Far from 50 to 150 means that
+      ``scene_usd.exposure`` does not fit the scene.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     steps = int(round(seconds * world.sim.physics_hz))
@@ -381,6 +450,8 @@ def smoke(world: World, spec: SceneSpec, out_dir: Path, *, seconds: float, pwm: 
     report = {
         "scene": spec.to_obj(),
         "scene_id": spec.scene_id(),
+        "look": "plain shapes" if assets is None else "nvidia assets",
+        "exposure": exposure(spec.light_state),
         "model": world.sim.model.name,
         "model_id": world.sim.model.model_id(),
         "camera": world.camera.to_obj(),
