@@ -211,9 +211,10 @@ speed against command, the voltage sag and the speed-up time. It gives no
 thrust: the thrust comes later from the maker's table at the same RPM, from
 the trackpad rig (section 5.2), or from the first hover.
 
-In QGroundControl first (section 4): save the parameters, set the session
-parameters, restart the FC. Then **quit QGroundControl**: one program holds
-the port. From `v2/`:
+The session parameters of section 4 can be set from the dashboard (below,
+"The session's steps"), or in QGroundControl: save the parameters, set the
+session parameters, restart the FC. **Quit QGroundControl** before the
+tool starts: one program holds the port. From `v2/`:
 
 ```bash
 uv run --no-project --with pymavlink==2.4.50 --with pyserial python deploy/bench/motor_bench.py check
@@ -250,16 +251,79 @@ What it keeps, in the folder of `--out`:
 | `motor-runs.csv` | One row for each run: motor, percent, the FC's answer (`status`), settled RPM, lowest voltage, highest current, ESC temperature, output. A run that the FC refused has its row, with the refusal and no readings. A value that did not arrive in the last 0.5 s is empty, not the last number |
 | `motor-raw.csv` | Every sample of every run, 10 per second |
 | `motor-session-NN.tlog` | Every MAVLink message of the session. A ground station can open it |
+| `session-log.csv` | One row for each session step from the dashboard: each parameter set and its old and new value, the check's answers, a restart, the static capture's start and end with the sensors, motor places and directions, notes |
+| `fc-params-before-NN.param`, `session-params.json` | Every parameter as it was before the first setup, and the six old values that "Set back" writes |
+| `calibration-log.csv` | One row for each calibration request from the dashboard: the time in the session, the request, the FC's answer, the result as read back |
 | On the FC's SD card | The `.bin` log, with `LOG_DISARMED` 1. Pull the card after the first run and look that the file is there |
 
 **The dashboard.** `spin` also opens a window, "SkyWeave motor bench",
 beside the terminal. It shows the same data live: each motor's speed,
 output and ESC temperature, the battery voltage and current, a chart of
 the last 60 s, the FC's attitude, the table of runs with the FC's answer,
-the FC's messages, and whether the session log grows. It only shows; the
-motors stay on the keyboard prompt. A stale value is a dash. `--no-ui`
-leaves it out. Without the window, the same page is at the address that
-`spin` prints.
+the FC's messages, and whether the session log grows. A stale value is a
+dash. `--no-ui` leaves it out. Without the window, the same page is at the
+address that `spin` prints; that address ends in this session's key, and a
+page opened without the key only shows. A window left open from an earlier
+`spin` holds the old key: it says so and its buttons do not work. Close it.
+The window that `spin` opens ends by itself when that `spin` ends.
+
+The telemetry comes by FC output. The page takes each output's motor letter
+and place from the FC's own `SERVOn_FUNCTION` values (QUAD X), which `spin`
+reads at its start and prints, so a remap on the FC moves the names with it.
+A test letter is the place in the FC's test order, clockwise from the front
+right, not the motor number (SIM-F20, SIM-F22).
+
+**The session's steps on the dashboard (SIM-D7).** The top panel holds the
+steps around the motor runs, in their order. Like every button they are
+locked until the lock is clicked.
+
+| Button | What happens |
+| --- | --- |
+| Set up logging | Every parameter of the FC goes to `fc-params-before-NN.param`, the six session parameters' old values go to `session-params.json`, and then the session values of section 4 are set: two for logging, and four for ESC telemetry while the box is ticked. Only a parameter that differs is sent. Nothing is set while the FC is armed, or when the list of every parameter came in short |
+| Restart FC | The FC restarts and the tool opens the port again by itself. The ESC telemetry parameters need it |
+| Run check | The `check` command's three answers: the parameters, whether ESC telemetry arrives, whether a log on the SD card grows |
+| Start (static capture) | A timer for SC-02. It writes down GPS, barometer and IMU temperature at its start and end. The samples are in the `.tlog` (10 per second) and in the FC's own log. Stop ends it |
+| Record, Add note | Where a motor sits and which way it turns (the FC cannot know), and free notes such as the room temperature |
+| Save every parameter to a file | `fc-params-NN.param`, for SC-09 |
+| Set back | The six parameters go back to the values in `session-params.json`. Restart the FC after it, then BS-04 |
+| Reconnect | Opens the port again after the FC was powered off and on by hand |
+
+The tool sets these six parameters and no other, each to its session value
+or back to its old one. Every step is a row of `session-log.csv`. The logs
+on the SD card still come off with the card: MAVLink is too slow for them.
+
+**Control from the dashboard (SIM-D6).** The window's buttons do what the
+prompt does, and the calibrations. They are locked when the page opens:
+press "Locked: click to unlock" first. Stop (or the Esc key) works at any
+time. `--no-control` leaves the buttons out.
+
+| Button | What happens |
+| --- | --- |
+| Run once | One motor test: the chosen motor, percent and time (5 s at most). The same row and samples as a typed run |
+| Run cycle | Motor tests on one motor from the first percent to the last, with a rest between them. One click starts all of its steps. It ends at Stop, at a step that the FC did not accept, and 3 s after the window stops asking for data (a closed window) |
+| Stop | No further step, and 0 % for the motor that runs |
+| Gyro, Barometer, Level | One request each. The FC does the calibration and answers at its end |
+| Accelerometer | Start, then for each of the six positions: place the vehicle as the page says, hold it still, press "It is in place" |
+| Compass | Start, turn the vehicle about every axis until each compass is at 100 %, then "Save result" or "Cancel". The result is not saved without that press |
+
+The FC does each calibration itself and stores its own result in its
+parameters. The tool sends the request and no parameter value. Each request
+and the FC's answer is a row of `calibration-log.csv` in the folder of
+`--out`, with the result's parameters as read back afterwards. A calibration
+is refused while the FC is armed. No motor runs, from the buttons or from
+the prompt, while a calibration is open: the accelerometer one until the FC
+reports its end, the compass one until "Save result" or "Cancel". "Abandon"
+on the accelerometer only ends the page's waiting; the FC cannot be told to
+stop, so the lock stays until the FC reports the end or is restarted (then
+start `spin` again). Radio calibration and every parameter stay
+in QGroundControl: a ground station does the radio calibration by writing
+parameter values, and that is Samuel's step (bench runbook, section 4).
+
+Two things to know before a calibration on this vehicle. The frame is not
+assembled, so a level, accelerometer or compass calibration made now is for
+the FC as it lies on the bench; make it again on the assembled vehicle.
+And a compass calibration near the bench's metal, the motors or the MacBook
+gives offsets for that place, not for flight.
 
 The first run of each motor is at 10 % with **no propeller**: it shows the
 motor's letter, its direction and that RPM arrives. Then the propeller, the
@@ -273,8 +337,11 @@ give.
 | --- | --- | --- |
 | Part masses, final weight, balance test, inertia test | No scale; the frame is not assembled | After assembly |
 | Battery internal resistance | Assumed (SIM-D3) | When a charger or a scale of current exists |
-| Camera intrinsics, distortion, mount angle | Needs a printed target | With the Cubie, while away |
-| `t_cap` offset from mid-exposure (E1-F1, B-F8) | Needs the camera and a blinking LED | With the Cubie, while away |
+| Camera intrinsics, distortion | Captured on 2026-12-21 with a target on the MacBook screen (SIM-F24): `f` 1379 px, 70 degrees across. The picture's left and right edges have few points; a printed target can add them. Do it again if anybody turns the lens | Done once; edges open |
+| Camera mount angle | Needs the camera on the frame | After assembly |
+| Camera frame times, exposure, noise indoors | Captured on 2026-12-21 (SIM-F25) | Daylight is open |
+| Detection delay on the bare, hot Cubie | Read from the board's recordings on 2026-12-21 (SIM-F23): median 1.3 to 1.4 s | Again with cooling or the NPU |
+| `t_cap` offset from mid-exposure (E1-F1, B-F8) | Captured on 2026-12-21 with the Cubie's own LED (SIM-F26): indoors the middle of the exposure is 7.5 ms before the driver's stamp, and about 20 ms before `t_cap` with no detector load, about 70 ms with it | Daylight is open |
 | Battery current scale (`BATT_AMP_PERVLT`) | fc README section 2, check 8 | Later; until then the log's current is not true |
 | Hover throttle, vibration with propellers, drag, compass against motor current | Need a flight | First hover |
 | Attitude arrival jitter | The health packet gives the age once per second only (SIM-F7) | Later work |

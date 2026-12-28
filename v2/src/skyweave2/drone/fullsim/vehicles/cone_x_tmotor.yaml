@@ -1,0 +1,121 @@
+# The cone-tower X quad with T-Motor's bench table and the mass of SIM-D18.
+#
+# Written from cone_x.yaml on 2026-12-21 (SIM-D19). cone_x.yaml stays as it is: it is
+# the vehicle that flew on the reference plant. This file has not flown on any plant
+# with ArduCopter: SITL does not run on the machine it was written on.
+#
+# Every number is Provisional. None is Measured. Parameters that are not named in
+# SIM-F34 are those of cone_x.yaml.
+schema: skyweave.fullsim.vehicle/1
+name: cone_x_tmotor
+params:
+  mass_kg: {value: 0.734, label: Provisional, source: 'SIM-D18: V-F6''s 0.64 kg plus about 94 g of bolts, wire and
+      the Cubie (SIM-F32); not weighed'}
+  inertia_kg_m2:
+    value:
+    - [0.00312, 0.0, 0.0]
+    - [0.0, 0.00309, 0.0]
+    - [0.0, 0.0, 0.00277]
+    label: Provisional
+    source: 'SIM-D18: V-F6''s CAD inertia scaled from 0.527 kg to 0.734 kg, as if the added mass spreads like the
+      rest; products of inertia not given'
+  com_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: 'reference point is the CAD centre of mass. SIM-D19: Samuel expects the real one a little higher (the
+      wires are not in CAD); the Onshape assembly comes later'
+  imu_pos_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: 'no data: the FC position on the frame is not recorded'
+  motor_pos_m:
+    value:
+    - [0.07425, 0.07425, 0.019]
+    - [-0.07425, -0.07425, 0.019]
+    - [0.07425, -0.07425, 0.019]
+    - [-0.07425, 0.07425, 0.019]
+    label: Provisional
+    source: 'frames/cone_x.json: 105 mm arm at 45 deg, prop plane 19 mm below the CoM (V-F6)'
+  motor_axis:
+    value:
+    - [0.0, 0.0, -1.0]
+    - [0.0, 0.0, -1.0]
+    - [0.0, 0.0, -1.0]
+    - [0.0, 0.0, -1.0]
+    label: Provisional
+    source: no motor tilt in CAD; not measured
+  motor_spin_ccw:
+    value: [true, true, false, false]
+    label: Chosen
+    source: 'ArduCopter quad X (FRAME_TYPE 1): motors 1 and 2 turn counter-clockwise'
+  pwm_min_us: {value: 1000, label: Provisional, source: ArduCopter default output range}
+  pwm_max_us: {value: 2000, label: Provisional, source: ArduCopter default output range}
+  cmd_min: {value: 0.0, label: Provisional, source: 'SIM-F34: T-Motor''s throttle percent is taken as the ESC''s
+      input fraction, so the table starts at 0'}
+  cmd_max: {value: 1.0, label: Provisional, source: 'SIM-F34: as cmd_min; T-Motor''s 100 % is the ESC''s full input'}
+  ref_voltage_v: {value: 23.1, label: Provisional, source: the voltage the motor_table is written for; T-Motor's
+      rows lie at 22.5 to 23.8 V}
+  motor_table:
+    value:
+    - [0.0, 0.0, 0.0, 0.0]
+    - [0.05, 242.2, 0.0824, 0.00099]
+    - [0.1, 468.8, 0.3085, 0.0037]
+    - [0.15, 682.4, 0.6539, 0.00785]
+    - [0.2, 885.1, 1.1, 0.0132]
+    - [0.25, 1078.4, 1.6329, 0.0196]
+    - [0.3, 1263.5, 2.2414, 0.0269]
+    - [0.35, 1441.3, 2.9167, 0.035]
+    - [0.4, 1612.7, 3.6515, 0.04382]
+    - [0.45, 1778.2, 4.4397, 0.05328]
+    - [0.5, 1938.6, 5.2763, 0.06332]
+    - [0.55, 2094.1, 6.157, 0.07389]
+    - [0.6, 2245.3, 7.0779, 0.08494]
+    - [0.65, 2392.4, 8.0359, 0.09644]
+    - [0.7, 2535.8, 9.0282, 0.10835]
+    - [0.75, 2675.8, 10.0523, 0.12064]
+    - [0.8, 2812.5, 11.106, 0.13329]
+    - [0.85, 2946.2, 12.1874, 0.14626]
+    - [0.9, 3077.2, 13.2946, 0.15955]
+    - [0.95, 3205.5, 14.4263, 0.17313]
+    - [1.0, 3331.3, 15.5808, 0.18699]
+    label: Provisional
+    source: 'SIM-F30, SIM-D17: T-Motor''s bench table for the Velox V2207 V2 KV1750 with the T5143S propeller (configs/tmotor_v2207_v2_kv1750_6s.csv).
+      Thrust = 1.4040e-06 N s^2/rad^2 x speed^2 (within 2 % of all 11 rows). Speed from the fit throttle x volts
+      = 4.5991e-03 x speed + 7.0101e-07 x speed^2 (within 0.17 V of all 11 rows), at 22.8 V; below 50 % throttle
+      it is that fit carried down, with no row behind it. Torque = 1.685e-08 N m s^2/rad^2 x speed^2: 0.012 m x
+      the thrust number. Thrust-stand tests of the T-Motor 5143 propeller in the Tyto Robotics database give 0.0111
+      to 0.0129 m at 15,000 to 25,000 RPM (SIM-F34); could be off by 15 %'
+  motor_tau_up_s: {value: 0.039, label: Provisional, source: 'SIM-F34: Agilicious, 39.1 ms from load-cell steps
+      on a 5 inch quad (it holds that ESC''s delay too); not this motor'}
+  motor_tau_down_s: {value: 0.039, label: Provisional, source: 'SIM-F34: as motor_tau_up_s; the paper gives one
+      number and does not say rise or fall'}
+  rotor_inertia_kg_m2: {value: 6.0e-06, label: Provisional, source: 'SIM-F34: no published value found; an estimate
+      from a 13 g bell and a 3.8 g propeller, could be off by half'}
+  prop_pitch_m: {value: 0.11, label: Provisional, source: 'SIM-F34: 4.33 inch. Two shops'' pages give the Gemfan
+      51433 that pitch (a few give 3.5; the maker''s page was not read); T-Motor''s T5143S has 4.3'}
+  inflow_gain: {value: 0.64, label: Provisional, source: 'SIM-F34: the straight line that fits best, up to advance
+      ratio 0.5, to the published thrust curve 1 - 0.45 J - 0.80 J^2 (between APC''s computed 5x4E-3 and UIUC''s
+      measured 5x3.75 three-blade); not this propeller'}
+  rotor_drag_coef: {value: 6.5e-05, label: Provisional, source: 'SIM-F34: Faessler et al. 2018 found 0.24 to 0.54
+      1/s (mass-normalized) on a 0.61 kg quad; 0.4 1/s x 0.734 kg = 0.29 N per m/s, over 4 rotors at the hover speed
+      of 1130 rad/s. Could be off by half'}
+  body_cda_m2:
+    value: [0.052, 0.052, 0.052]
+    label: Provisional
+    source: x, y from frames/cone_x.json refSpd 14 m/s at refAngle 45 deg; z is a guess
+  cp_pos_m:
+    value: [0.0, 0.0, 0.0]
+    label: Provisional
+    source: 'no data: the tower''s drag torque is not modelled until CAD or flight data gives the point'
+  rot_damping_nm_s:
+    value: [0.0022, 0.0022, 0.0019]
+    label: Provisional
+    source: 'guess: about 0.8 1/s x inertia, near SITL''s refRotRate 500 deg/s'
+  batt_v_full: {value: 25.2, label: Provisional, source: 6S at 4.2 V per cell}
+  batt_v_empty: {value: 19.8, label: Provisional, source: 6S at 3.3 V per cell}
+  batt_capacity_ah: {value: 1.3, label: Provisional, source: 'frames/cone_x.json: 6S 1300 mAh'}
+  batt_resistance_ohm: {value: 0.025, label: Provisional, source: 'frames/cone_x.json refBatRes: about 4 mOhm per
+      cell'}
+  drive_efficiency: {value: 0.77, label: Provisional, source: 'SIM-F34: chosen with the torque so that the battery
+      current of the model is T-Motor''s (34 A for each motor at 100 %)'}
+sitl_params: {}

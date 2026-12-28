@@ -63,6 +63,17 @@ Bad frames ([S11], V-D16; probe scenarios only, all off by default):
   and ``E_k`` a unit exponential draw. Delivery never goes back: a frame is
   never delivered before the one captured ahead of it (percepd is one pipeline).
 
+Time-stamp error (finding SIM-F26, decision SIM-D16; off by default): the real
+percepd stamps a frame when its grab returns, which is later than the instant
+the picture shows, and later still under load. With ``stamp_late_ms`` or
+``stamp_jitter_ms`` set, frame ``k``'s packet carries ``t_cap = capture time +
+stamp_late_ms + s_k`` (rounded up), with ``s_k = min(stamp_jitter_ms * E_k,
+stamp_jitter_max_ms)`` and ``E_k`` a unit exponential draw of its own stream.
+The truth (pose and targets) is still taken at the capture time. Stamps rise by
+at least 1 ms from frame to frame (one pipeline), and a packet is never
+delivered before its own stamp. The frame's truth is keyed by the stamp, the
+only time the system knows; ``Frame.t_true_ms`` holds the instant itself.
+
 Each bad-frame feature draws from its own generator,
 ``SeedSequence([seed, k], spawn_key=(0xCA, n))`` per frame and
 ``SeedSequence([seed], spawn_key=(0xCA, 3))`` for the burst schedule, so the
@@ -96,6 +107,7 @@ _DRAWS_PER_OBJECT = 4  # du, dv, size w, size h (standard normal); plus one unif
 _STREAM_CLUTTER = (0xCA, 1)
 _STREAM_FRAME = (0xCA, 2)  # frame drop and latency jitter
 _STREAM_BURST = (0xCA, 3)
+_STREAM_STAMP = (0xCA, 4)  # the time-stamp error (SIM-F26)
 CLUTTER_ASPECT = (0.5, 2.0)
 CLUTTER_CONF = (0.3, 0.9)
 
@@ -159,6 +171,10 @@ class CameraSimConfig:
     burst_ms: tuple[int, int] = (100, 600)
     latency_jitter_ms: float = 0.0
     latency_jitter_max_ms: float = 100.0
+    # Time-stamp error (SIM-F26): off by default (module docstring).
+    stamp_late_ms: float = 0.0
+    stamp_jitter_ms: float = 0.0
+    stamp_jitter_max_ms: float = 200.0
 
     def __post_init__(self) -> None:
         err = self.boresight_error_rad
@@ -200,6 +216,16 @@ class CameraSimConfig:
         cap = self.latency_jitter_max_ms
         if not (_is_finite_number(cap) and cap >= 0.0):
             raise ValueError(f"latency_jitter_max_ms must be a finite number >= 0, got {cap!r}")
+        for name in ("stamp_late_ms", "stamp_jitter_ms", "stamp_jitter_max_ms"):
+            val = getattr(self, name)
+            if not (_is_finite_number(val) and 0.0 <= val <= 1000.0):
+                raise ValueError(f"{name} must be in [0, 1000], got {val!r}")
+        if self.stamp_error and self.stamp_late_max_ms > self.latency_ms:
+            # percepd stamps a frame before it sends the packet.
+            raise ValueError(
+                f"the stamp can be {self.stamp_late_max_ms:g} ms late, which is after the"
+                f" packet leaves (latency_ms {self.latency_ms:g})"
+            )
 
     @property
     def bad_frames(self) -> bool:
@@ -211,11 +237,30 @@ class CameraSimConfig:
             or self.latency_jitter_ms > 0.0
         )
 
+    @property
+    def stamp_error(self) -> bool:
+        """The time-stamp error is on (SIM-F26)."""
+        return self.stamp_late_ms > 0.0 or self.stamp_jitter_ms > 0.0
+
+    @property
+    def stamp_late_max_ms(self) -> float:
+        """The most that a stamp can lie after its frame's capture time."""
+        jitter_max = self.stamp_jitter_max_ms if self.stamp_jitter_ms > 0.0 else 0.0
+        return self.stamp_late_ms + jitter_max
+
     def to_obj(self) -> dict[str, Any]:
         """Plain JSON object, so a scorecard or run log can name its world. The
-        bad-frame fields appear only when one is on, so an E1 world's object is
-        unchanged."""
+        bad-frame fields appear only when one is on, and the stamp fields only
+        when the stamp error is on, so an E1 world's object is unchanged."""
         out = self._base_obj()
+        if self.stamp_error:
+            out.update(
+                {
+                    "stamp_late_ms": float(self.stamp_late_ms),
+                    "stamp_jitter_ms": float(self.stamp_jitter_ms),
+                    "stamp_jitter_max_ms": float(self.stamp_jitter_max_ms),
+                }
+            )
         if self.bad_frames:
             out.update(
                 {
@@ -253,6 +298,43 @@ PROVISIONAL_NOISE = CameraSimConfig(
 3 % size jitter, 2 % per-frame misses, and a 0.5 deg pitch and yaw mount error
 (hobby-build mount tolerance). Scenarios may script more; this is not tuned."""
 
+BENCH_TIMING_20261221: dict[str, dict[str, float]] = {
+    "cubie_cpu_hot": {
+        "fps": 0.7,
+        "latency_ms": 1334.0,
+        "latency_jitter_ms": 160.0,
+        "latency_jitter_max_ms": 1200.0,
+        "stamp_late_ms": 18.5,
+        "stamp_jitter_ms": 75.0,
+        "stamp_jitter_max_ms": 200.0,
+    },
+}
+"""Timing of the real camera and detector as the bench records of 2026-12-21
+give it (findings SIM-F23 and SIM-F26; decision SIM-D16). Model inputs, never
+tuned; no gate world uses them. Apply one with :func:`with_bench_timing`.
+
+``cubie_cpu_hot`` is the bare board, hot, with ``yolox_tiny`` on its CPU. It is
+the only state with a record; a cooled board and the NPU have none.
+
+- ``fps``: one detection each 1.4 s (the journal's ``fps_out``, median 0.7).
+- The stamp: 18.5 ms to 218.5 ms after the middle of the exposure, median
+  70 ms. That is 7.5 ms from the middle of the exposure to the driver's stamp,
+  then the journal's ``driver_lag_ms`` (least 11, median 63, most 212).
+- ``latency_ms`` and its jitter count from the middle of the exposure. They
+  are fitted so that arrival minus stamp, the delay the recording holds, has
+  the recorded median and 90 % point: the model gives 1236, 1366, 1622 and
+  1986 ms at 10, 50, 90 and 99 %; recording 5 holds 1274, 1366, 1623 and 1922.
+  The model draws the two jitters independently; the record does not say
+  whether they are."""
+
+
+def with_bench_timing(config: CameraSimConfig, name: str) -> CameraSimConfig:
+    """``config`` with the timing of :data:`BENCH_TIMING_20261221` ``[name]``; its
+    noise, drop-outs and mount error stay."""
+    if name not in BENCH_TIMING_20261221:
+        raise ValueError(f"unknown bench timing {name!r}; named: {sorted(BENCH_TIMING_20261221)}")
+    return replace(config, **BENCH_TIMING_20261221[name])  # type: ignore[arg-type]
+
 
 @dataclass(frozen=True, kw_only=True)
 class ObjectTruth:
@@ -273,7 +355,9 @@ class ObjectTruth:
 
 @dataclass(frozen=True, kw_only=True)
 class FrameTruth:
-    """Image truth for one detection frame, keyed by its ``t_cap``."""
+    """Image truth for one detection frame, keyed by its ``t_cap``: the stamp
+    that the frame's packet carries (SIM-F26: with a time-stamp error that is
+    later than the instant the truth was taken at, ``Frame.t_true_ms``)."""
 
     t_cap: int
     frame_seq: int
@@ -291,12 +375,15 @@ class Frame:
     """One rendered frame: the packet, when it is delivered, and its truth.
 
     ``dropped`` is a whole-frame drop ([S11]): the packet (with no boxes) is
-    never delivered, so the tracker and the recording never see the frame."""
+    never delivered, so the tracker and the recording never see the frame.
+    ``t_true_ms`` is the instant the frame shows. The packet's ``t_cap`` is that
+    instant, or later with a time-stamp error (SIM-F26)."""
 
     packet: DetectionPacket
     t_deliver_ms: int
     truth: FrameTruth
     dropped: bool = False
+    t_true_ms: int | None = None
 
 
 def mount_with_error(nominal: CameraModel, error_rad: tuple[float, float, float]) -> CameraModel:
@@ -346,6 +433,7 @@ class SyntheticCamera:
         self._u_max = self.true_cam.width - 0.5
         self._v_max = self.true_cam.height - 0.5
         self._deliver: list[int] = []  # delivery time per frame index, monotone ([S11])
+        self._stamps: list[int] = []  # the packet's t_cap per frame index, rising (SIM-F26)
         self._bursts: list[tuple[int, int]] = []  # [start, end) on t_cap, generated lazily
         self._burst_rng = np.random.default_rng(
             np.random.SeedSequence([seed], spawn_key=_STREAM_BURST)
@@ -380,15 +468,38 @@ class SyntheticCamera:
             return 0.0
         return min(cfg.latency_jitter_ms * self._frame_draws(k)[1], cfg.latency_jitter_max_ms)
 
+    def stamp_time_of(self, k: int) -> int:
+        """The ``t_cap`` that frame ``k``'s packet carries. With no time-stamp
+        error it is :meth:`capture_time`. With one (SIM-F26) it is later, and it
+        rises by at least 1 ms from frame to frame."""
+        cfg = self.config
+        if not cfg.stamp_error:
+            return self.capture_time(k)
+        if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+            raise ValueError(f"frame index must be an int >= 0, got {k!r}")
+        while len(self._stamps) <= k:
+            j = len(self._stamps)
+            late = cfg.stamp_late_ms
+            if cfg.stamp_jitter_ms > 0.0:
+                draw = float(self._frame_rng(j, _STREAM_STAMP).standard_exponential())
+                late += min(cfg.stamp_jitter_ms * draw, cfg.stamp_jitter_max_ms)
+            t = self.capture_time(j) + math.ceil(late)
+            if self._stamps:
+                t = max(t, self._stamps[-1] + 1)
+            self._stamps.append(t)
+        return self._stamps[k]
+
     def deliver_time_of(self, k: int) -> int:
         """Delivery time of frame ``k``: capture plus latency plus jitter, rounded
-        up, and never before the previous frame's delivery. With jitter off it is
-        :meth:`deliver_time` of the capture time."""
+        up, and never before the previous frame's delivery or the frame's own
+        stamp. With jitter off it is :meth:`deliver_time` of the capture time."""
         if isinstance(k, bool) or not isinstance(k, int) or k < 0:
             raise ValueError(f"frame index must be an int >= 0, got {k!r}")
         while len(self._deliver) <= k:
             j = len(self._deliver)
             t = self.capture_time(j) + math.ceil(self.config.latency_ms + self.jitter_ms(j))
+            if self.config.stamp_error:
+                t = max(t, self.stamp_time_of(j))
             if self._deliver:
                 t = max(t, self._deliver[-1])
             self._deliver.append(t)
@@ -526,10 +637,13 @@ class SyntheticCamera:
                 boxes.append(box)
         boxes.extend(self._clutter(k))
         dropped = self.frame_dropped(k)
-        packet = DetectionPacket(t_cap=t_cap, frame_seq=k, boxes=() if dropped else tuple(boxes))
+        # What the packet says about its time (SIM-F26); the truth above is at t_cap.
+        t_stamp = self.stamp_time_of(k)
+        packet = DetectionPacket(t_cap=t_stamp, frame_seq=k, boxes=() if dropped else tuple(boxes))
         return Frame(
             packet=packet,
             t_deliver_ms=self.deliver_time_of(k),
-            truth=FrameTruth(t_cap=t_cap, frame_seq=k, objects=tuple(truths)),
+            truth=FrameTruth(t_cap=t_stamp, frame_seq=k, objects=tuple(truths)),
             dropped=dropped,
+            t_true_ms=t_cap,
         )

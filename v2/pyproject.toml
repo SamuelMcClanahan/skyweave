@@ -55,6 +55,13 @@ proto = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Files that the code loads from its own folder. Without these lines a wheel holds
+# only the Python files, and `load_model("cone_x")` fails once the package is
+# installed (finding SIM-F37; tests/drone/test_x_fullsim_world.py builds a wheel).
+[tool.setuptools.package-data]
+"skyweave2.drone.fullsim" = ["vehicles/*.yaml", "vehicles/*.txt"]
+"skyweave2.drone.harness" = ["frames/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
