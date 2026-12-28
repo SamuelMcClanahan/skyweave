@@ -13,9 +13,10 @@ import math
 
 import pytest
 
-from skyweave2.drone.fullsim.check import run_reference
+from skyweave2.drone.fullsim.check import HOVER_RATE_P2P_MAX_DPS, run_reference
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import load_model
+from skyweave2.drone.harness.environment import CONE_X
 from skyweave2.drone.sitl import SitlPaths, free_instance
 
 pytestmark = [pytest.mark.slow, pytest.mark.sitl]
@@ -25,7 +26,8 @@ def test_x6_arducopter_flies_the_reference_plant(sitl_paths: SitlPaths) -> None:
     """[X4], [X6]: lock step holds for a whole flight (no repeated, skipped or restarted
     frame); ArduCopter arms, hovers at the commanded height, reaches the commanded speed,
     lands and disarms; its EKF agrees with the truth; SITL's truth is the plant's state;
-    SITL parsed the battery and wind fields."""
+    SITL parsed the battery and wind fields. The hover does not oscillate (SIM-F45), and the
+    report says which flight-controller settings flew."""
     report = run_reference(sitl_paths, load_model("cone_x"), instance=free_instance())
     assert report["completed"], report
     bridge = report["bridge"]
@@ -38,6 +40,9 @@ def test_x6_arducopter_flies_the_reference_plant(sitl_paths: SitlPaths) -> None:
     assert hover["drift_m"] < 0.5 and hover["tilt_max_deg"] < 2.0
     assert hover["ekf_err_max_m"] < 0.5
     assert 1100 < hover["pwm_mean_us"] < 1900
+    assert 0.0 < hover["rate_p2p_max_dps"] < HOVER_RATE_P2P_MAX_DPS
+    assert hover["pwm_p2p_max_us"] > 0.0
+    assert report["fc_params"] == {**CONE_X.params, **load_model("cone_x").fc_params}
 
     cruise = report["cruise"]
     assert cruise["vn_mean_mps"] == pytest.approx(5.0, abs=0.4)

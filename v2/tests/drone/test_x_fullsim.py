@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import socket
 import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -27,12 +28,15 @@ from skyweave2.drone.fullsim.json_backend import (
 from skyweave2.drone.fullsim.model import (
     VEHICLES_DIR,
     ModelError,
+    known_fc_params,
     known_sim_params,
     load_model,
     model_from_obj,
 )
 from skyweave2.drone.fullsim.plant_check import compare_runs, run_scripts
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
+from skyweave2.drone.harness.environment import CONE_X
+from skyweave2.drone.sitl import SitlPaths
 
 # The first servo packet the pinned ArduCopter 4.7.0 sent with --model JSON
 # (captured from the binary on 2026-12-18): magic 18458, 1200 Hz, frame 0.
@@ -43,8 +47,12 @@ IDENTITY = np.eye(3)
 ZERO = np.zeros(3)
 
 
-def _doc() -> dict:
-    return yaml.safe_load((VEHICLES_DIR / "cone_x.yaml").read_text())
+def _doc(name: str = "cone_x") -> dict:
+    return yaml.safe_load((VEHICLES_DIR / f"{name}.yaml").read_text())
+
+
+def _setting(value: object) -> dict:
+    return {"value": value, "label": "Provisional", "source": "a test"}
 
 
 # -- [X1] vehicle file -----------------------------------------------------------
@@ -72,12 +80,18 @@ def test_x1_cone_x_loads_and_every_number_is_provisional_or_chosen() -> None:
                                                            "source": "x"}}), "not a SIM_"),
         (lambda d: d.update(sitl_params={"MOT_SPIN_MIN": {"value": 1, "label": "Chosen",
                                                          "source": "x"}}), "not a SIM_"),
+        (lambda d: d.update(fc_params=[]), "fc_params must be a mapping"),
+        (lambda d: d.update(fc_params={"SIM_GPS1_LAG_MS": _setting(1)}), "belongs in sitl_params"),
+        (lambda d: d.update(fc_params={"ATC_RAT_ROLL_P": _setting(1)}), "does not list"),
+        (lambda d: d.update(fc_params={"ATC_RAT_RLL_P": 0.1}), "expected a mapping"),
+        (lambda d: d.update(fc_params={"ATC_RAT_RLL_P": _setting("high")}), "expected a number"),
     ],
 )  # fmt: skip
 def test_x1_loader_refuses_a_bad_file(edit, message: str) -> None:
     """[X1]: missing, unknown, mislabelled, unsourced and wrong-shaped entries are refused;
     so is a ``SIM_*`` name the pinned 4.7.0 binary does not have (``SIM_GPS_LAG_MS`` is the
-    pre-4.6 name) and any FC parameter."""
+    pre-4.6 name) and any FC parameter. ``fc_params`` (SIM-F45) refuses ``SIM_*`` names,
+    names that the binary does not list, and entries without a value, label and source."""
     doc = _doc()
     edit(doc)
     with pytest.raises(ModelError, match=message):
@@ -107,6 +121,69 @@ def test_x1_model_id_follows_the_values_only() -> None:
     heavier["params"]["mass_kg"]["value"] = 0.65
     assert model_from_obj(heavier).model_id() != base
     assert len(base) == 64
+
+
+def test_x1_fc_params_load_and_leave_the_ids_of_vehicles_without_them() -> None:
+    """[X1], finding SIM-F45: a flight-controller entry is kept and changes the id. Without
+    entries, the packaged vehicles have the ids they had before ``fc_params`` existed (read
+    from the code of that time), so earlier reports still name the same vehicle."""
+    before = {
+        "cone_x": "0e4275c7552352f5cf1309fe05f453c6199ad74cfee7935f4e8abf495224cbc1",
+        "cone_x_tmotor": "3d17403d3f0b5a6182092d496ed2b9682c1fc7b72910bb6dcc823536d6b3e788",
+    }
+    for name, model_id in before.items():
+        doc = _doc(name)
+        doc["fc_params"] = {}
+        assert model_from_obj(doc).model_id() == model_id
+        del doc["fc_params"]  # the key is optional
+        assert model_from_obj(doc).model_id() == model_id
+    ids = {model_id}
+    for gain in (0.05, 0.06):
+        doc["fc_params"] = {"ATC_RAT_RLL_P": _setting(gain)}
+        model = model_from_obj(doc)
+        assert model.fc_params == {"ATC_RAT_RLL_P": gain}
+        assert model.labels["ATC_RAT_RLL_P"] == "Provisional"
+        ids.add(model.model_id())
+    assert len(ids) == 3
+
+
+def test_x1_the_two_name_lists_do_not_overlap() -> None:
+    """[X1]: a name belongs to one list, and the FC list has what the operator sets."""
+    assert not any(name.startswith("SIM_") for name in known_fc_params())
+    assert set(CONE_X.params) <= known_fc_params()
+
+
+def _defaults_file(model, **kwargs) -> dict[str, float]:
+    """The defaults file that SITL would start with (no SITL runs)."""
+    from skyweave2.drone.fullsim.check import sitl_for
+
+    paths = SitlPaths(binary=Path("arducopter"), parm=Path("copter.parm"))
+    sitl = sitl_for(paths, model, instance=0, speedup=1.0, **kwargs)
+    try:
+        sitl.prepare()
+        text = (sitl.workdir / "skyweave_companion.parm").read_text()
+    finally:
+        sitl.stop()
+    return {k: float(v) for k, v in (line.split() for line in text.splitlines())}
+
+
+def test_x6_the_vehicles_fc_params_go_over_the_operators_entries() -> None:
+    """[X6], [F1], finding SIM-F45: SITL's defaults file has the operator's entries with the
+    vehicle's laid over them; an explicit argument replaces both; ``SIM_*`` entries stay."""
+    doc = _doc()
+    doc["fc_params"] = {}
+    plain = _defaults_file(model_from_obj(doc))
+    doc["fc_params"] = {"ATC_RAT_RLL_P": _setting(0.05), "MOT_THST_HOVER": _setting(0.3)}
+    doc["sitl_params"] = {"SIM_GPS1_LAG_MS": _setting(120)}
+    model = model_from_obj(doc)
+    merged = _defaults_file(model)
+    assert plain["MOT_THST_HOVER"] == CONE_X.params["MOT_THST_HOVER"] != 0.3
+    assert merged == {
+        **plain, "ATC_RAT_RLL_P": 0.05, "MOT_THST_HOVER": 0.3, "SIM_GPS1_LAG_MS": 120.0,
+    }  # fmt: skip
+    explicit = _defaults_file(model, fc_params={"FRAME_TYPE": 1.0})
+    assert explicit["FRAME_TYPE"] == 1.0 and explicit["SIM_GPS1_LAG_MS"] == 120.0
+    assert not {"ATC_RAT_RLL_P", "MOT_THST_HOVER"} & set(explicit)
 
 
 # -- [X2] force model --------------------------------------------------------------
@@ -402,18 +479,25 @@ def test_x_isaac_plant_is_importable_without_isaac_sim() -> None:
 
 def test_x6_a_flight_that_ends_but_flew_badly_is_not_a_pass() -> None:
     """[X6], finding SIM-F45: a report's ``completed`` only says that the script reached its
-    end. A hover far above the commanded height is a problem, and so is an unfinished run.
-    The numbers are those of two flights of 2026-12-28 on the reference plant."""
-    from skyweave2.drone.fullsim.check import problems
+    end. A hover far above the commanded height is a problem, so is one that oscillates at the
+    right height, and so is an unfinished run. A report without the body rate is not a pass.
+    The numbers are those of flights of 2026-12-28 on the reference plant."""
+    from skyweave2.drone.fullsim.check import HOVER_RATE_P2P_MAX_DPS, problems
 
     good = {
         "completed": True,
         "stage": "done",
-        "hover": {"alt_min_m": 9.93, "alt_max_m": 9.99, "drift_m": 0.04, "ekf_err_max_m": 0.05},
+        "hover": {"alt_min_m": 9.93, "alt_max_m": 9.99, "drift_m": 0.04, "ekf_err_max_m": 0.05,
+                  "rate_p2p_max_dps": 0.7},
         "cruise": {"vn_mean_mps": 5.09, "alt_min_m": 9.98, "alt_max_m": 10.0},
-    }
+    }  # fmt: skip
     assert problems(good) == []
     high = {**good, "hover": {**good["hover"], "alt_min_m": 13.58, "alt_max_m": 29.66}}
     assert len(problems(high)) == 2 and all("hover alt" in p for p in problems(high))
+    for rate, bad in ((HOVER_RATE_P2P_MAX_DPS, 0), (30.1, 1), (54.1, 1)):
+        shaken = {**good, "hover": {**good["hover"], "rate_p2p_max_dps": rate}}
+        assert [p.split()[1] for p in problems(shaken)] == ["rate_p2p_max_dps"] * bad
+    old = {**good, "hover": {k: v for k, v in good["hover"].items() if "rate" not in k}}
+    assert [p.split()[1] for p in problems(old)] == ["rate_p2p_max_dps"]
     lost = {"completed": False, "stage": "takeoff", "error": "timeout: climb"}
     assert problems(lost) == ["not completed: timeout: climb"]

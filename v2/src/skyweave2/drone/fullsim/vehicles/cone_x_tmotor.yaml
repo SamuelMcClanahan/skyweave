@@ -119,3 +119,5 @@ params:
   drive_efficiency: {value: 0.77, label: Provisional, source: 'SIM-F34: chosen with the torque so that the battery
       current of the model is T-Motor''s (34 A for each motor at 100 %)'}
 sitl_params: {}
+# ArduCopter settings of the FC that flies this vehicle (rate gains, MOT_*), each with value, label, source.
+fc_params: {}

@@ -13,8 +13,9 @@ same when the bridge runs in another process (Isaac Sim's interpreter).
 Times are SITL boot time. Wall-clock reads are process-control timeouts only.
 
 Parameters reach SITL through the launch defaults file only ([F1]): the
-operator's airframe entries (``environment.CONE_X``), the model's ``SIM_*``
-sensor entries, and ``SIM_RATE_HZ``.
+operator's airframe entries (``environment.CONE_X``) with the model's
+``fc_params`` laid over them, the model's ``SIM_*`` sensor entries, and
+``SIM_RATE_HZ``. The report's ``fc_params`` holds the FC entries of that file.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ HOVER_S = 10.0
 CRUISE_MPS = 5.0
 CRUISE_S = 8.0
 VELOCITY_TYPE_MASK = 1479  # velocity and yaw rate used ([F6])
+HOVER_RATE_P2P_MAX_DPS = 30.0  # Provisional (SIM-F45): 0.7 calm, 9 in wind; 54 oscillates
 
 
 class CheckError(RuntimeError):
@@ -56,11 +58,19 @@ def sitl_for(
     physics_hz: int = DEFAULT_PHYSICS_HZ,
     fc_params: Mapping[str, float] | None = None,
 ) -> SitlInstance:
-    """SITL on the JSON backend for ``model`` (defaults file only)."""
-    extra = dict(CONE_X.params if fc_params is None else fc_params)
+    """SITL on the JSON backend for ``model`` (defaults file only).
+
+    The FC flies ``CONE_X.params`` with the model's ``fc_params`` over them, or exactly
+    ``fc_params`` when the caller gives it."""
+    extra = dict({**CONE_X.params, **model.fc_params} if fc_params is None else fc_params)
     extra.update(model.sitl_params)
     extra["SIM_RATE_HZ"] = float(physics_hz)
     return SitlInstance(paths, instance=instance, speedup=speedup, model="JSON", extra_params=extra)
+
+
+def _fc_settings(sitl: SitlInstance) -> dict[str, float]:
+    """The flight-controller entries of a SITL's defaults file, for the report."""
+    return {k: float(v) for k, v in sitl.extra_params.items() if not k.startswith("SIM_")}
 
 
 class _Flight:
@@ -92,7 +102,10 @@ class _Flight:
                     "vn": vel[0], "ve": vel[1], "vd": vel[2],
                     "roll": pose.roll, "pitch": pose.pitch, "yaw": pose.yaw,
                     "pwm": statistics.fmean(self._servo) if self._servo else math.nan,
+                    # true body rates, rad/s (SITL.cpp sim_state_send at Copter-4.7.0)
+                    "p": float(msg.xgyro), "q": float(msg.ygyro), "r": float(msg.zgyro),
                 }  # fmt: skip
+                row.update({f"pwm{i}": v for i, v in enumerate(self._servo, start=1)})
                 if self._ekf is not None:
                     row["ekf_err"] = math.dist(self._ekf, pose.pos_ned)
                 self.rows.append(row)
@@ -155,6 +168,12 @@ def _span(rows: list[dict[str, float]], key: str) -> tuple[float, float, float]:
     return (statistics.fmean(values), min(values), max(values))
 
 
+def _p2p(rows: list[dict[str, float]], keys: tuple[str, ...]) -> float:
+    """The largest peak-to-peak value among some columns."""
+    spans = [_span(rows, k) for k in keys]
+    return max(high - low for _, low, high in spans)
+
+
 def json_fields(sitl_log: str) -> list[str]:
     """The reply fields SITL says it parsed (its "JSON received:" list, last one)."""
     _, found, tail = sitl_log.rpartition("JSON received:")
@@ -214,6 +233,9 @@ def fly(pilot: PilotLink, *, home: str = DEFAULT_HOME, land: bool = True) -> dic
             "pitch_mean_deg": math.degrees(_span(hover, "pitch")[0]),
             "pwm_mean_us": _span(hover, "pwm")[0],
             "ekf_err_max_m": _span(hover, "ekf_err")[2],
+            # 20 Hz samples alias an 11 Hz swing, but their spread still shows its size
+            "rate_p2p_max_dps": math.degrees(_p2p(hover, ("p", "q", "r"))),
+            "pwm_p2p_max_us": _p2p(hover, ("pwm1", "pwm2", "pwm3", "pwm4")),
         }  # fmt: skip
 
         report["stage"] = "cruise"
@@ -249,7 +271,9 @@ def problems(report: Mapping[str, Any]) -> list[str]:
     """Why a report is not a good flight; empty when it is ([X6]).
 
     ``completed`` only says that the script reached its end. The limits are those of
-    ``tests/drone/test_x_fullsim_sitl.py`` that hold in calm air and in its wind.
+    ``tests/drone/test_x_fullsim_sitl.py`` that hold in calm air and in its wind,
+    and ``HOVER_RATE_P2P_MAX_DPS`` for an oscillation. A report from before that number
+    existed can be read, but it is not a pass: its rate comes out as ``nan``.
     """
     if not report["completed"]:
         return [f"not completed: {report.get('error', report['stage'])}"]
@@ -259,10 +283,12 @@ def problems(report: Mapping[str, Any]) -> list[str]:
         ("hover alt_max_m", hover["alt_max_m"], 9.7, 10.3),
         ("hover drift_m", hover["drift_m"], 0.0, 1.5),
         ("hover ekf_err_max_m", hover["ekf_err_max_m"], 0.0, 0.5),
+        ("hover rate_p2p_max_dps", hover.get("rate_p2p_max_dps", math.nan),
+         0.0, HOVER_RATE_P2P_MAX_DPS),
         ("cruise vn_mean_mps", cruise["vn_mean_mps"], CRUISE_MPS - 0.5, CRUISE_MPS + 0.5),
         ("cruise alt_min_m", cruise["alt_min_m"], 9.5, 10.5),
         ("cruise alt_max_m", cruise["alt_max_m"], 9.5, 10.5),
-    )
+    )  # fmt: skip
     return [f"{k} {v:.2f} not in [{lo}, {hi}]" for k, v, lo, hi in rows if not lo <= v <= hi]
 
 
@@ -297,6 +323,7 @@ def run_reference(
         plant="reference",
         model=model.name,
         model_id=model.model_id(),
+        fc_params=_fc_settings(sitl),
         physics_hz=physics_hz,
         bridge={
             "frames": c.frames, "duplicates": c.duplicates, "skipped": c.skipped,
@@ -322,5 +349,5 @@ def run_external(
     finally:
         sitl.stop()
     report.update(plant="external", model=model.name, model_id=model.model_id(),
-                  physics_hz=physics_hz)  # fmt: skip
+                  fc_params=_fc_settings(sitl), physics_hz=physics_hz)  # fmt: skip
     return report

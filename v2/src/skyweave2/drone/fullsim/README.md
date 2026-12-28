@@ -39,8 +39,9 @@ against the reference plant number for number.
 - **[X1] Vehicle file.** `vehicles/<name>.yaml` holds every physical number
   with a label and a source. The loader refuses unknown, missing or
   wrong-shaped parameters, an unknown label, a missing source, and a
-  `Measured` value without `evidence`. `model_id()` is the SHA-256 of the
-  schema, the name and the values.
+  `Measured` value without `evidence`. `sitl_params` and `fc_params` take only
+  names that the pinned binary lists. `model_id()` is the SHA-256 of the
+  schema, the name and the values, the `fc_params` too when there are any.
 - **[X2] Force model.** `forces.py` (its module text lists the 7 steps).
   The load is about the centre of mass, body FRD, without gravity. The same
   inputs give the same outputs. Wind enters only as air-relative velocity.
@@ -55,7 +56,9 @@ against the reference plant number for number.
   `frames.py` converts vectors, quaternions, inertia and the camera mount.
 - **[X6] Flight check.** `check.py`: arm in GUIDED, take off to 10 m, hover
   10 s, fly north at 5 m/s, land. Every reported number comes from MAVLink.
-  Parameters reach SITL through the launch defaults file only ([F1]).
+  Parameters reach SITL through the launch defaults file only ([F1]), and the
+  report's `fc_params` lists the flight-controller ones. `check.problems`
+  judges height, drift, EKF error, speed and the body-rate swing in the hover.
 - **[X7] Plant A/B check.** `plant_check.py`: the same open-loop motor
   scripts run on the reference plant and on the plant under test, and the
   motion must agree inside `LIMITS`.
@@ -81,7 +84,8 @@ Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
 0.734 kg and the published propeller numbers (SIM-F34). ArduCopter flies it, but
 not well: with the default rate gains it oscillates and climbs far above the
-commanded height, on both plants (SIM-F45). It needs its own FC gains.
+commanded height, on both plants (SIM-F45). It needs its own FC gains, in its
+`fc_params`; none are set yet.
 
 ## Commands
 
@@ -126,6 +130,27 @@ arrives, and change its label and source in the same edit.
 
 `motor_table` rows are `[command, speed rad/s, thrust N, torque N m]` at
 `ref_voltage_v`. `command` is 0 at `cmd_min` and 1 at `cmd_max`.
+
+### Flight-controller settings
+
+`fc_params` (optional) holds the ArduCopter parameters of the flight controller
+that flies this vehicle: rate gains (`ATC_RAT_*`), `MOT_*` and so on. Each entry
+has a value, a label and a source, like a parameter above:
+
+```yaml
+fc_params:
+  ATC_RAT_RLL_P: {value: <number>, label: Provisional, source: <where it came from>}
+```
+
+The check starts SITL with the operator's entries (`harness/environment.py`,
+`CONE_X`), and an entry here replaces the one of the same name. The report's
+`fc_params` lists what went in. These settings are for the simulator only. The
+real flight controller's file is `v2/deploy/fc/`.
+
+`SIM_*` names are refused here (they go under `sitl_params`), and so is a name
+that is not in `vehicles/fc_params_copter_4_7_0.txt`. That list was read from the
+binary as the check starts it, and ArduPilot does not list names behind a switch
+that is off (finding XF-18).
 
 ### Sensor errors
 
@@ -319,7 +344,10 @@ docker/isaac/fly.sh cone_x ~/isaac-cone_x.json       # the same flight in PhysX
 on the host. Compare the two reports: the runs of 2026-12-28 are in SIM-F45.
 The command ends with status 1 and a `FAIL:` line when the flight does not
 finish, or when height, drift, EKF error or speed is outside the limits of
-`check.problems`. It does not look for oscillation: read the FC log for that.
+`check.problems`. An oscillation shows as `rate_p2p_max_dps` in the hover, the
+largest peak-to-peak body rate of the three axes; over 30 deg/s fails (Provisional,
+SIM-F45). `pwm_p2p_max_us` is the largest swing of one motor; it is not judged.
+Neither gives the frequency (the samples come at 20 Hz): read the FC log for that.
 Use `cone_x` to test the simulator. `cone_x_tmotor` fails on every plant until
 it has its own gains.
 
@@ -394,3 +422,8 @@ intercept code, and the sweep runner. They wait for steps 1 to 3.
   recorded.
 - **XF-13** The balloon in PhysX is a rigid sphere with a collider. A hit
   moves it like a 12 g ball; it does not pop and does not deform.
+- **XF-18** `fc_params` refuses some names that ArduCopter 4.7.0 does have,
+  because ArduPilot does not list names behind a switch that is off. Seen
+  2026-12-28: with `INS_HNTCH_ENABLE` 1 the binary lists 8 more
+  (`INS_HNTCH_FREQ` and so on). A vehicle that needs the notch filter needs a new
+  list first.

@@ -27,6 +27,12 @@ on the JSON backend (README.md, "Sensor errors"). Only ``SIM_*`` names are
 accepted there, and only names the pinned 4.7.0 binary has (a misspelled
 name would otherwise be ignored by SITL without a word).
 
+``fc_params`` (optional) holds the settings of the flight controller that
+flies this vehicle: rate gains, ``MOT_*`` and so on (finding SIM-F45). The
+entries have the same form. ``check.sitl_for`` lays them over the operator's
+airframe entries. ``SIM_*`` names are refused there, and so is a name that
+the pinned binary did not list (``fc_params_copter_4_7_0.txt``).
+
 This module needs only numpy and PyYAML, and it runs on Python 3.10 and 3.12
 (the Isaac Sim interpreter imports it).
 """
@@ -84,12 +90,22 @@ PARAM_SHAPES: dict[str, tuple[int, ...]] = {
 }
 
 SIM_PARAMS_FILE = VEHICLES_DIR / "sim_params_copter_4_7_0.txt"
+FC_PARAMS_FILE = VEHICLES_DIR / "fc_params_copter_4_7_0.txt"
+
+
+def _names(path: Path) -> frozenset[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return frozenset(x.strip() for x in lines if x.strip() and not x.startswith("#"))
 
 
 def known_sim_params() -> frozenset[str]:
     """The ``SIM_*`` names the pinned ArduCopter 4.7.0 SITL has (read from the binary)."""
-    lines = SIM_PARAMS_FILE.read_text(encoding="utf-8").splitlines()
-    return frozenset(x.strip() for x in lines if x.strip() and not x.startswith("#"))
+    return _names(SIM_PARAMS_FILE)
+
+
+def known_fc_params() -> frozenset[str]:
+    """The other names it lists: the flight controller's own (read from the binary)."""
+    return _names(FC_PARAMS_FILE)
 
 
 class ModelError(ValueError):
@@ -135,6 +151,7 @@ class VehicleModel:
     drive_efficiency: float
     labels: Mapping[str, str]
     sitl_params: Mapping[str, float]
+    fc_params: Mapping[str, float]
 
     @property
     def n_motors(self) -> int:
@@ -149,17 +166,21 @@ class VehicleModel:
         return out
 
     def model_id(self) -> str:
-        """SHA-256 over the schema, the name, the values and the SIM entries.
+        """SHA-256 over the schema, the name, the values, the SIM entries and the
+        flight-controller entries.
 
-        Labels and sources are not in it: the id names the physics, and two
-        files with the same numbers fly the same.
+        Labels and sources are not in it: two files with the same numbers fly the
+        same. ``fc_params`` is hashed only when it has entries, so a vehicle without
+        them keeps the id it had before the key existed.
         """
-        doc = {
+        doc: dict[str, Any] = {
             "schema": SCHEMA,
             "name": self.name,
             "params": self.values(),
             "sitl_params": {k: float(v) for k, v in sorted(self.sitl_params.items())},
         }
+        if self.fc_params:
+            doc["fc_params"] = {k: float(v) for k, v in sorted(self.fc_params.items())}
         text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode()).hexdigest()
 
@@ -245,7 +266,7 @@ def model_from_obj(doc: Any) -> VehicleModel:
     """Build a model from a parsed vehicle file; refuse anything unexpected."""
     if not isinstance(doc, Mapping):
         raise ModelError("a vehicle file is a mapping")
-    unknown = set(doc) - {"schema", "name", "params", "sitl_params"}
+    unknown = set(doc) - {"schema", "name", "params", "sitl_params", "fc_params"}
     if unknown:
         raise ModelError(f"unknown top-level keys {sorted(unknown)}")
     if doc.get("schema") != SCHEMA:
@@ -277,7 +298,21 @@ def model_from_obj(doc: Any) -> VehicleModel:
             raise ModelError("sitl_params: SIM_RATE_HZ belongs to the bridge (physics_hz)")
         value, labels[key] = _entry(key, raw)
         sim[key] = _array(key, value, ())
-    model = VehicleModel(name=name, labels=labels, sitl_params=sim, **fields)
+    fc: dict[str, float] = {}
+    fc_doc = doc.get("fc_params")
+    if fc_doc is None:
+        fc_doc = {}
+    if not isinstance(fc_doc, Mapping):
+        raise ModelError("fc_params must be a mapping")
+    known = known_fc_params() if fc_doc else frozenset()
+    for key, raw in fc_doc.items():
+        if str(key).startswith("SIM_"):
+            raise ModelError(f"fc_params: {key!r} belongs in sitl_params")
+        if key not in known:
+            raise ModelError(f"fc_params: ArduCopter 4.7.0 does not list {key!r}")
+        value, labels[key] = _entry(key, raw)
+        fc[key] = _array(key, value, ())
+    model = VehicleModel(name=name, labels=labels, sitl_params=sim, fc_params=fc, **fields)
     _check(model)
     return model
 

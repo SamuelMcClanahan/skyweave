@@ -143,3 +143,5 @@ params:
     label: Provisional
     source: "frames/README.md: motor + ESC 0.78"
 sitl_params: {}
+# ArduCopter settings of the FC that flies this vehicle (rate gains, MOT_*), each with value, label, source.
+fc_params: {}
