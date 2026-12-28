@@ -1,8 +1,12 @@
 // A Mac window for the motor bench dashboard (finding SIM-F14).
 //
-// bench_dashboard.py starts it with the page's address:  swift dashboard_window.swift <url>
-// It shows that one local page and nothing else. It does not take the keyboard: the
-// motor> prompt in the terminal keeps it.
+// bench_dashboard.py starts it with the page's address and the console's process number:
+//   swift dashboard_window.swift <url> <pid>
+// It shows that one local page and nothing else. It does not take the keyboard when it
+// opens: the motor> prompt in the terminal keeps it until the window is clicked.
+// It ends when that console ends. A window that stays open after its console shows the
+// next console's numbers on the same address, with the old key, so its buttons are
+// refused (finding SIM-F22).
 import Cocoa
 import WebKit
 
@@ -12,9 +16,12 @@ guard let page = URL(string: address), page.host == "127.0.0.1" else {
     exit(2)
 }
 
+let console: pid_t? = CommandLine.arguments.count > 2 ? pid_t(CommandLine.arguments[2]) : nil
+
 final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let url: URL
     var window: NSWindow!
+    var watch: Timer?
 
     init(url: URL) {
         self.url = url
@@ -40,6 +47,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                                    width: width, height: visible.height), display: true)
         }
         window.orderFrontRegardless()
+        if let console = console, console > 1 {
+            watch = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+                if kill(console, 0) != 0 && errno == ESRCH { NSApp.terminate(nil) }
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

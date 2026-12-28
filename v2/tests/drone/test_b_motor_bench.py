@@ -2,9 +2,10 @@
 findings SIM-F10, SIM-F12 and SIM-F13 in DRONE_CONTRACTS_D0.md §11.7).
 
 Fast tier, no FC. The console is the one place in the repository that can turn a motor
-on a real FC, so the tests hold its limits: the only command is a motor test in percent,
-for one motor, with a time limit of at most 5 s; a typed line outside those limits starts
-nothing; the session parameters are compared, never set.
+on a real FC, so the tests hold its limits: the only motor command is a motor test in
+percent, for one motor, with a time limit of at most 5 s; a typed line outside those
+limits starts nothing; the session parameters are compared, never set. The calibration
+requests of SIM-D6 and the dashboard's control are held in ``test_b_bench_control.py``.
 
 SIM-F13 (the review of 2026-12-18): a record must not say more than was seen. A value
 that is not fresh is missing; a run counts only with the FC's answer; "the FC writes a
@@ -17,6 +18,7 @@ import csv
 import importlib.util
 import inspect
 import sys
+import threading
 import time
 from pathlib import Path
 from types import ModuleType
@@ -228,6 +230,59 @@ class DeadConnection:
     def close(self) -> None: ...
 
 
+class ParamConnection(DeadConnection):
+    """An FC that answers each parameter read with the value it holds at that moment."""
+
+    def __init__(self) -> None:
+        import queue
+
+        self.value = 0.0
+        self.answers: queue.Queue[object] = queue.Queue()
+        outer = self
+
+        class _Mav(DeadConnection._Mav):
+            def param_request_read_send(self, _s: int, _c: int, name: bytes, _i: int) -> None:
+                outer.answers.put(_ParamValue(name.decode(), outer.value))
+
+        self.mav = _Mav()
+
+    def recv_match(self, **_kw: object) -> object:
+        import queue
+
+        try:
+            return self.answers.get(timeout=0.02)
+        except queue.Empty:
+            return None
+
+
+class _ParamValue:
+    def __init__(self, name: str, value: float) -> None:
+        self.param_id, self.param_value = name, value
+
+    def get_type(self) -> str:
+        return "PARAM_VALUE"
+
+    def get_msgbuf(self) -> bytes:
+        return b""
+
+
+def test_b_sim_f17_a_parameter_read_gives_the_answer_to_this_request(tool: ModuleType) -> None:
+    # Two calibrations, one after the other: the read-back after the second must hold
+    # the second's value, not the first's from the link's memory. And a name that gets
+    # no answer now is missing, though an earlier read had one.
+    conn = ParamConnection()
+    link = tool.FcLink("made-up", 115200, conn=conn)
+    try:
+        conn.value = 0.011
+        assert link.read_params(("INS_GYROFFS_X",)) == {"INS_GYROFFS_X": pytest.approx(0.011)}
+        conn.value = -0.004
+        assert link.read_params(("INS_GYROFFS_X",)) == {"INS_GYROFFS_X": pytest.approx(-0.004)}
+        conn.mav.param_request_read_send = lambda *a: None  # the FC stops answering
+        assert link.read_params(("INS_GYROFFS_X",), timeout_s=0.2) == {}
+    finally:
+        link.close()
+
+
 def test_b_sim_f13_a_dead_link_is_an_error_not_old_numbers(tool: ModuleType) -> None:
     link = tool.FcLink("pulled", 115200, conn=DeadConnection())
     try:
@@ -240,3 +295,63 @@ def test_b_sim_f13_a_dead_link_is_an_error_not_old_numbers(tool: ModuleType) -> 
             link.motor_test("A", 10.0, 1.0)
     finally:
         link.close()
+
+
+def test_b_sim_f22_outputs_are_named_from_the_fcs_own_functions(tool: ModuleType) -> None:
+    frame = {"FRAME_CLASS": 1.0, "FRAME_TYPE": 1.0}
+
+    def letters(functions: tuple[float, ...]) -> list[object] | None:
+        named = tool.output_motors(
+            {**frame, **dict(zip(tool.OUTPUT_FUNCTIONS, functions, strict=True))})
+        return named and [o and (o["letter"], o["place"]) for o in named]
+
+    # The default outputs. Test letters go clockwise from the front right, so they are not
+    # the motor numbers: on Samuel's FC letters A, B, C, D turned outputs 1, 4, 2, 3.
+    assert letters((33.0, 34.0, 35.0, 36.0)) == [("A", "front right"), ("C", "rear left"),
+                                                 ("D", "front left"), ("B", "rear right")]
+    # The remap of SIM-D9: the names move with the functions.
+    assert letters((36.0, 34.0, 33.0, 35.0)) == [("B", "rear right"), ("C", "rear left"),
+                                                 ("A", "front right"), ("D", "front left")]
+    # An output with no motor of the four has no name; the others keep theirs.
+    assert letters((33.0, 0.0, 35.0, 37.0)) == [("A", "front right"), None,
+                                                ("D", "front left"), None]
+    # A value that is missing, or another frame: no motor is named at all.
+    assert tool.output_motors({**frame, "SERVO1_FUNCTION": 33.0}) is None
+    assert tool.output_motors({"FRAME_CLASS": 1.0, "FRAME_TYPE": 0.0,
+                               **dict.fromkeys(tool.OUTPUT_FUNCTIONS, 33.0)}) is None
+
+
+def test_b_sim_f27_record_rows_from_several_threads_stay_whole(tool: ModuleType,
+                                                               tmp_path: Path) -> None:
+    # The page's requests come on several threads: a note and a run's row may be written
+    # at the same moment. The file gets one header and every row whole.
+    path = tmp_path / "session-log.csv"
+    header = ["t", "action", "detail"]
+    start = threading.Barrier(16)
+
+    def writer(n: int) -> None:
+        start.wait()
+        for i in range(40):
+            tool._append(path, header, [[n, i, "x" * 200]])
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    with path.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows.count(header) == 1 and rows[0] == header
+    assert sorted((int(r[0]), int(r[1])) for r in rows[1:]) == [
+        (n, i) for n in range(16) for i in range(40)]
+    assert all(r[2] == "x" * 200 for r in rows[1:])
+    # A writer waits for the one before it: with the lock held, no file appears.
+    late = tmp_path / "late.csv"
+    with tool._APPEND_LOCK:
+        t = threading.Thread(target=tool._append, args=(late, header, [[1, 2, 3]]))
+        t.start()
+        time.sleep(0.05)
+        assert not late.exists()
+    t.join()
+    assert late.read_text(encoding="utf-8").splitlines() == ["t,action,detail", "1,2,3"]
+

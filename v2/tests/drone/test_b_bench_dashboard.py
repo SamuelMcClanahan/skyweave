@@ -2,7 +2,8 @@
 ``dashboard.html`` (decision SIM-D5; finding SIM-F14 in DRONE_CONTRACTS_D0.md §11.7).
 
 Fast tier, no FC. The dashboard is a front end for what the console logs. The tests hold
-three things: it only reads (GET on two paths of 127.0.0.1, nothing else); a value that
+three things: without a controller it only reads (GET on two paths of 127.0.0.1, nothing
+else; control with a controller is in ``test_b_bench_control.py``); a value that
 is not fresh reaches the page as missing, not as the last number (SIM-F13); the page
 needs nothing from outside this computer, so it works on a bench with no network.
 """
@@ -70,6 +71,30 @@ def test_b_sim_f13_stale_values_reach_the_page_as_missing(dash: ModuleType) -> N
     assert dash.build_state(None, history, -1.0, {"error": "OSError"}, [], {})["snap"] is None
 
 
+def test_b_sim_f22_the_page_names_motors_only_from_the_fc(dash: ModuleType,
+                                                          tmp_path: Path) -> None:
+    class RemappedLink(StillLink):
+        def output_params(self) -> dict[str, float]:
+            return {"SERVO1_FUNCTION": 36.0, "SERVO2_FUNCTION": 34.0, "SERVO3_FUNCTION": 33.0,
+                    "SERVO4_FUNCTION": 35.0, "FRAME_CLASS": 1.0, "FRAME_TYPE": 1.0}
+
+    def outputs(link: object, port: int) -> object:
+        ui = dash.serve(link, tmp_path, port)
+        try:
+            with urllib.request.urlopen(ui.url + "state.json?since=-1", timeout=5) as res:
+                return json.load(res)["outputs"]
+        finally:
+            ui.close()
+
+    # Telemetry comes by output: with the remap of SIM-D9, output 1 is motor B's.
+    assert [o["letter"] for o in outputs(RemappedLink(dash), 18775)] == ["B", "C", "A", "D"]
+    # A link that has not seen the functions: nothing is named.
+    assert outputs(StillLink(dash), 18785) is None
+    # The page holds no table of its own that ties an output to a letter.
+    page = dash.PAGE.read_text(encoding="utf-8")
+    assert "letter:" not in page and "data-out" not in page and "applyOutputs(d.outputs" in page
+
+
 def test_b_the_dashboard_only_reads(dash: ModuleType, tmp_path: Path) -> None:
     (tmp_path / "motor-runs.csv").write_text(
         "motor,throttle_pct,seconds,status,rpm\nB,30.0,2.0,refused: failed (4),\n",
@@ -90,12 +115,16 @@ def test_b_the_dashboard_only_reads(dash: ModuleType, tmp_path: Path) -> None:
             with pytest.raises(urllib.error.HTTPError) as err:
                 urllib.request.urlopen(ui.url + path, timeout=5)
             assert err.value.code == 404
-        # GET is the only method the handler has: a POST is refused by the base class.
-        assert [m for m in vars(ui.handler) if m.startswith("do_")] == ["do_GET"]
-        request = urllib.request.Request(ui.url + "state.json", data=b"{}", method="POST")
-        with pytest.raises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(request, timeout=5)
-        assert err.value.code == 501
+        # No controller was given, so nothing can be asked for: a POST finds no path,
+        # the state says that control is off, and the page's address carries no key.
+        for path in ("control", "state.json"):
+            request = urllib.request.Request(ui.url + path, data=b'{"action": "stop"}',
+                                             method="POST")
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(request, timeout=5)
+            assert err.value.code == 404
+        assert state["control"] == {"enabled": False}
+        assert ui.window_url == ui.url
     finally:
         ui.close()
 

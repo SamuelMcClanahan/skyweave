@@ -117,6 +117,72 @@ td.status[data-state="critical"] .mark { color: var(--critical); }
 .msgs div { border-top: 1px solid var(--line); padding: 4px 0; display: flex; gap: 8px; }
 .msgs div:first-child { border-top: 0; }
 .msgs time { color: var(--text-3); min-width: 44px; }
+/* control */
+.btn { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); cursor: pointer; white-space: nowrap; }
+.btn:hover:not(:disabled) { border-color: var(--text-3); }
+.btn:disabled { color: var(--text-3); cursor: default; }
+.btn.primary:not(:disabled) { background: var(--text); color: var(--surface); border-color: var(--text); }
+.btn.stop { background: var(--critical); border-color: var(--critical); color: #ffffff; font-weight: 600; padding: 7px 18px; }
+.btn.stop:disabled { background: var(--surface); border-color: var(--line); color: var(--text-3); }
+.btn .mark { font-size: 10px; margin-right: 4px; color: var(--text-3); }
+.btn[data-state="warning"] .mark { color: var(--warning); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { font: inherit; font-size: 12px; padding: 5px 11px; border: 0; border-left: 1px solid var(--line);
+  background: var(--surface); color: var(--text-2); cursor: pointer; }
+.seg button:first-child { border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+input[type="number"], select { font: inherit; font-size: 12px; width: 52px; padding: 4px 6px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+input[type="range"] { width: 120px; accent-color: var(--text-2); }
+.control { margin-bottom: 10px; }
+.control h2 { margin: 0; }
+.crow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.crow .group { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.crow .spacer { flex: 1; }
+.cstate { margin-top: 10px; font-size: 12px; min-height: 18px; display: flex; gap: 6px; align-items: baseline; }
+.cstate .mark { font-size: 10px; color: var(--text-3); }
+.cstate[data-state="good"] .mark { color: var(--good); }
+.cstate[data-state="warning"] .mark { color: var(--warning); }
+.cstate[data-state="critical"] .mark { color: var(--critical); }
+.control.viewonly .crow > :not(h2) { display: none; }
+.side { display: grid; gap: 10px; align-content: start; }
+.calrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; padding: 8px 0;
+  border-top: 1px solid var(--line); }
+.calrow:first-of-type { border-top: 0; padding-top: 0; }
+.calrow .what b { font-weight: 600; display: block; }
+.calrow .what span { color: var(--text-3); font-size: 11px; }
+.calrow .res { grid-column: 1 / -1; font-size: 11px; color: var(--text-2); display: flex; gap: 5px; align-items: baseline; }
+.calrow .res:empty { display: none; }
+.calrow .res .mark { font-size: 9px; color: var(--text-3); }
+.calrow .res[data-state="good"] .mark { color: var(--good); }
+.calrow .res[data-state="warning"] .mark { color: var(--warning); }
+.calrow .res[data-state="critical"] .mark { color: var(--critical); }
+.calsub { grid-column: 1 / -1; margin-top: 6px; padding: 9px 10px; border-radius: 8px; background: var(--page);
+  display: grid; gap: 8px; }
+.calsub[hidden] { display: none; }
+.calsub .btns { display: flex; gap: 8px; }
+.meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 4px; }
+.meter i { display: block; height: 100%; background: var(--s1); border-radius: 3px; }
+/* session */
+.session { margin-bottom: 10px; }
+.sgrid { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.15fr; gap: 6px 22px; }
+.scol { display: grid; gap: 7px; align-content: start; min-width: 0; }
+.scol h3 { font-size: 12px; font-weight: 600; margin: 0; }
+.scol .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.scol table { font-size: 11px; }
+.scol td, .scol th { padding: 2px 6px 2px 0; border: 0; text-align: left; }
+.scol td.n { text-align: right; }
+.scol .group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+.scol select { width: auto; }
+.scol input[type="text"] { font: inherit; font-size: 12px; flex: 1; min-width: 80px; padding: 4px 6px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.line { font-size: 11px; color: var(--text-2); display: flex; gap: 5px; align-items: baseline; }
+.line .mark { font-size: 9px; color: var(--text-3); }
+.line[data-state="good"] .mark { color: var(--good); }
+.line[data-state="warning"] .mark { color: var(--warning); }
+.line[data-state="critical"] .mark { color: var(--critical); }
+.hint { font-size: 11px; color: var(--text-3); }
 .files { margin-top: 10px; color: var(--text-3); font-size: 11px; }
 .files b { color: var(--text-2); font-weight: 500; }
 </style>
@@ -139,6 +205,68 @@ td.status[data-state="critical"] .mark { color: var(--critical); }
   <div class="card tile" id="t-runs"><div class="label">Runs recorded</div><div class="value">0</div><div class="note"></div></div>
 </div>
 
+<div class="card session" id="session">
+  <div class="sgrid">
+    <div class="scol">
+      <h3>1 · Logging setup</h3>
+      <table><tbody id="s-params"><tr><td class="hint">Run the check to read the FC's values.</td></tr></tbody></table>
+      <label class="group"><input type="checkbox" id="s-esc" checked> also the four for ESC telemetry (RPM)</label>
+      <div class="btns"><button class="btn" data-s="setup" disabled>Set up logging</button>
+        <button class="btn" data-s="restore" disabled>Set back</button>
+        <button class="btn" data-s="restart" disabled>Restart FC</button></div>
+      <div class="line" id="s-setup"></div>
+    </div>
+    <div class="scol">
+      <h3>2 · Check</h3>
+      <div class="line" id="s-c-params"><span class="mark">●</span><span>Parameters: not checked</span></div>
+      <div class="line" id="s-c-esc"><span class="mark">●</span><span>ESC telemetry: not checked</span></div>
+      <div class="line" id="s-c-log"><span class="mark">●</span><span>FC log on the SD card: not checked</span></div>
+      <div class="btns"><button class="btn" data-s="check" disabled>Run check</button>
+        <button class="btn" data-s="reconnect" disabled>Reconnect</button></div>
+    </div>
+    <div class="scol">
+      <h3>3 · Static capture</h3>
+      <div class="group"><input type="number" id="s-min" min="1" max="120" value="30" aria-label="Minutes"> min, still and level
+        <button class="btn" data-s="static" disabled>Start</button></div>
+      <div id="s-static" class="hint">Do not touch the table while it runs. Stop ends it.</div>
+      <div class="line" id="s-gps"></div>
+      <div class="line" id="s-baro"></div>
+    </div>
+    <div class="scol">
+      <h3>Write down</h3>
+      <div class="group">Motor <b id="s-motor">A</b> sits
+        <select id="s-place" aria-label="Place"><option>front right</option><option>rear right</option><option>rear left</option><option>front left</option></select> and turns
+        <select id="s-turns" aria-label="Direction from above"><option>clockwise</option><option>counter-clockwise</option></select>
+        <button class="btn" id="s-order" disabled>Record</button></div>
+      <div class="hint" id="s-order-list">Direction as seen from above.</div>
+      <div class="group"><input type="text" id="s-note" maxlength="300" placeholder="A note, for example the room temperature" aria-label="Note">
+        <button class="btn" id="s-note-add" disabled>Add note</button></div>
+      <div class="btns"><button class="btn" data-s="save_params" disabled>Save every parameter to a file</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="card control" id="control">
+  <div class="crow">
+    <h2>Motor control</h2>
+    <button class="btn" id="lock" data-state="idle"><span class="mark">●</span><span class="txt">Locked: click to unlock</span></button>
+    <span class="group">Motor
+      <span class="seg" id="motor-seg"><button data-m="A" aria-pressed="true">A</button><button data-m="B" aria-pressed="false">B</button><button data-m="C" aria-pressed="false">C</button><button data-m="D" aria-pressed="false">D</button></span></span>
+    <span class="group">Throttle <input type="range" id="pct-range" min="0" max="100" step="1" value="10" aria-label="Throttle percent">
+      <input type="number" id="pct" min="0" max="100" step="1" value="10" aria-label="Throttle percent"> %</span>
+    <span class="group">for <select id="secs" aria-label="Seconds"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select> s</span>
+    <button class="btn primary" id="run" disabled>Run once</button>
+    <span class="group">Cycle <input type="number" id="c-from" min="1" max="100" value="10" aria-label="Cycle from percent"> to
+      <input type="number" id="c-to" min="1" max="100" value="50" aria-label="Cycle to percent"> %, step
+      <input type="number" id="c-step" min="1" max="100" value="10" aria-label="Cycle step percent">, rest
+      <input type="number" id="c-rest" min="0.5" max="30" step="0.5" value="2" aria-label="Rest seconds"> s</span>
+    <button class="btn" id="cycle" disabled>Run cycle</button>
+    <span class="spacer"></span>
+    <button class="btn stop" id="stop" disabled>■ Stop (Esc)</button>
+  </div>
+  <div class="cstate" id="c-state" data-state="idle"><span class="mark">●</span><span class="txt"></span></div>
+</div>
+
 <div class="main">
   <div class="left">
     <div class="card">
@@ -151,12 +279,12 @@ td.status[data-state="critical"] .mark { color: var(--critical); }
           <path d="M155 82 l7 14 h-14 z" fill="var(--text-3)"/>
           <text x="155" y="76" text-anchor="middle" font-size="10" fill="var(--text-3)">front</text>
         </svg>
-        <div class="motor m3" data-out="3"></div>
-        <div class="motor m1" data-out="1"></div>
-        <div class="motor m2" data-out="2"></div>
-        <div class="motor m4" data-out="4"></div>
+        <div class="motor m3" data-place="front left"></div>
+        <div class="motor m1" data-place="front right"></div>
+        <div class="motor m2" data-place="rear left"></div>
+        <div class="motor m4" data-place="rear right"></div>
       </div>
-      <div class="caption">Places and letters are the baseline's (FRAME_TYPE 1). They are not checked on the vehicle yet (BS-16).</div>
+      <div class="caption" id="map-caption"></div>
     </div>
     <div class="card">
       <h2>Attitude from the FC</h2>
@@ -194,23 +322,44 @@ td.status[data-state="critical"] .mark { color: var(--critical); }
       <thead><tr><th>Motor</th><th>Throttle</th><th>Time</th><th class="l">FC answer</th><th>RPM</th>
         <th>Lowest V</th><th>Highest A</th><th>ESC °C</th><th>Output</th><th>Samples</th></tr></thead>
       <tbody id="runs"></tbody>
-    </table><div class="empty" id="runs-empty">No runs yet. Type a run at the motor&gt; prompt, for example: A 10</div></div>
+    </table><div class="empty" id="runs-empty">No runs yet. Unlock the controls above and press Run once, or type a run at the motor&gt; prompt, for example: A 10</div></div>
     <div class="files" id="files"></div>
   </div>
-  <div class="card">
-    <h2>Messages from the FC</h2>
-    <div class="scroll msgs" id="msgs"><div class="empty">None yet</div></div>
+  <div class="side">
+    <div class="card" id="cal">
+      <h2>Calibration</h2>
+      <div class="calrow"><div class="what"><b>Gyro</b><span>Keep the FC still.</span></div>
+        <button class="btn" data-cal="gyro" disabled>Calibrate</button><div class="res" id="r-gyro"></div></div>
+      <div class="calrow"><div class="what"><b>Barometer</b><span>Takes the pressure now as ground level.</span></div>
+        <button class="btn" data-cal="baro" disabled>Calibrate</button><div class="res" id="r-baro"></div></div>
+      <div class="calrow"><div class="what"><b>Level</b><span>On a level surface, the right way up.</span></div>
+        <button class="btn" data-cal="level" disabled>Set level</button><div class="res" id="r-level"></div></div>
+      <div class="calrow"><div class="what"><b>Accelerometer</b><span>Six positions, held still one after the other.</span></div>
+        <button class="btn" data-cal="accel" disabled>Start</button><div class="res" id="r-accel"></div>
+        <div class="calsub" id="accel-sub" hidden><div id="accel-text"></div>
+          <div class="btns"><button class="btn primary" id="accel-ok" disabled>It is in place</button>
+            <button class="btn" id="accel-abandon" disabled>Abandon</button></div></div></div>
+      <div class="calrow"><div class="what"><b>Compass</b><span>Turn it about every axis, away from metal and motors.</span></div>
+        <button class="btn" data-cal="compass_start" disabled>Start</button><div class="res" id="r-compass"></div>
+        <div class="calsub" id="compass-sub" hidden><div id="compass-list"></div>
+          <div class="btns"><button class="btn primary" id="compass-save" disabled>Save result</button>
+            <button class="btn" id="compass-cancel" disabled>Cancel</button></div></div></div>
+      <div class="caption">The FC does each calibration and stores its own result. Each request and its answer goes to
+        calibration-log.csv. Radio calibration and parameters stay in QGroundControl.</div>
+    </div>
+    <div class="card">
+      <h2>Messages from the FC</h2>
+      <div class="scroll msgs" id="msgs"><div class="empty">None yet</div></div>
+    </div>
   </div>
 </div>
 
 <script>
 "use strict";
 const WINDOW_S = 60;
-const OUT = [null,
-  {name: "Output 1", letter: "A", place: "front right", color: "var(--s1)"},
-  {name: "Output 2", letter: "C", place: "rear left", color: "var(--s2)"},
-  {name: "Output 3", letter: "D", place: "front left", color: "var(--s3)"},
-  {name: "Output 4", letter: "B", place: "rear right", color: "var(--s4)"}];
+// Telemetry comes by FC output. Which motor an output turns is the FC's own setting
+// (SERVOn_FUNCTION), so the letters and places come with the state, never from this page.
+const OUT_COLOR = [null, "var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text; return e; };
@@ -219,28 +368,58 @@ const svgEl = (tag, attrs) => { const e = document.createElementNS("http://www.w
 const fmt = (v, d = 0) => v === null || v === undefined ? "–" : Number(v).toLocaleString("en-US",
   {minimumFractionDigits: d, maximumFractionDigits: d});
 const state = {hist: [], since: -1, last: null, peakRpm: 6000};
+// The session's token comes in the address's fragment. Without it the page only shows.
+const TOKEN = new URLSearchParams(location.hash.slice(1)).get("k");
+const HEADERS = TOKEN ? {"X-Bench-Token": TOKEN} : {};
+const ui = {unlocked: false, motor: "A", note: "", noteKind: "idle", prevLast: "", control: null, link: null};
 
 // ---- motors
 for (const box of document.querySelectorAll(".motor")) {
-  const o = OUT[+box.dataset.out];
   const ring = el("div", "ring");
   const s = svgEl("svg", {viewBox: "0 0 74 74"});
   s.appendChild(svgEl("circle", {cx: 37, cy: 37, r: 31, fill: "none", stroke: "var(--line)", "stroke-width": 5}));
-  const arc = svgEl("circle", {cx: 37, cy: 37, r: 31, fill: "none", stroke: o.color, "stroke-width": 5,
+  const arc = svgEl("circle", {cx: 37, cy: 37, r: 31, fill: "none", stroke: "var(--line)", "stroke-width": 5,
     "stroke-linecap": "round", "stroke-dasharray": "0 195"});
   s.appendChild(arc); ring.appendChild(s);
   const rpm = el("div", "rpm", "–"); ring.appendChild(rpm);
-  const name = el("div", "name"); const key = el("i"); key.style.background = o.color;
-  name.append(key, el("span", "", `${o.letter} · ${o.place}`));
+  const name = el("div", "name"); const key = el("i"); const label = el("span", "", box.dataset.place);
+  name.append(key, label);
   const sub = el("div", "sub", "–");
   box.append(ring, name, sub);
-  box._arc = arc; box._rpm = rpm; box._sub = sub;
+  box._arc = arc; box._rpm = rpm; box._sub = sub; box._key = key; box._label = label; box._out = null;
 }
+const RPM_SERIES = [1, 2, 3, 4].map((n) => ({idx: 2 + n, name: `Output ${n}`, short: `${n}`, color: OUT_COLOR[n]}));
+// `outputs`: for outputs 1 to 4, {motor, letter, place} or null; null when the FC did not say.
+function applyOutputs(outputs) {
+  for (const box of document.querySelectorAll(".motor")) {
+    const i = outputs ? outputs.findIndex((o) => o && o.place === box.dataset.place) : -1;
+    box._out = i < 0 ? null : i + 1;
+    const color = i < 0 ? "var(--line)" : OUT_COLOR[i + 1];
+    box._key.style.background = color; box._arc.setAttribute("stroke", color);
+    box._label.textContent = i < 0 ? box.dataset.place : `${outputs[i].letter} · ${box.dataset.place}`;
+  }
+  $("rpm-legend").replaceChildren();
+  for (const s of RPM_SERIES) {
+    const o = outputs ? outputs[s.idx - 3] : null;
+    s.name = o ? `Output ${s.idx - 2} (${o.letter}, ${o.place})` : `Output ${s.idx - 2}`;
+    s.short = o ? o.letter : `${s.idx - 2}`;
+    const item = el("span"); const key = el("i"); key.style.background = s.color;
+    item.append(key, document.createTextNode(s.name)); $("rpm-legend").appendChild(item);
+  }
+  $("map-caption").textContent = outputs
+    ? "Letters and places follow the FC's output functions (SERVOn_FUNCTION, QUAD X). They are not checked on the vehicle yet (BS-16)."
+    : "The FC has not given its output functions (or the frame is not QUAD X): no motor is named, and the chart shows the outputs by number.";
+}
+applyOutputs(null);
 function drawMotors(snap) {
   const rpms = snap ? snap.rpm : [], pwm = snap ? snap.pwm : [], temp = snap ? snap.esc_temp : [];
   for (const v of rpms) if (v > state.peakRpm) state.peakRpm = v;
   for (const box of document.querySelectorAll(".motor")) {
-    const i = +box.dataset.out - 1;
+    if (box._out === null) {
+      box._rpm.textContent = "–"; box._arc.setAttribute("stroke-dasharray", "0 195");
+      box._sub.textContent = "output not known"; continue;
+    }
+    const i = box._out - 1;
     const r = rpms.length ? rpms[i] : null;
     box._rpm.textContent = r === null ? "–" : fmt(r);
     const frac = r ? Math.min(1, r / state.peakRpm) : 0;
@@ -325,9 +504,6 @@ function chart(host, series, opts) {
     host.addEventListener("pointermove", (ev) => { const b = host.getBoundingClientRect(); host._hover = ev.clientX - b.left; });
     host.addEventListener("pointerleave", () => { host._hover = null; }); }
 }
-const RPM_SERIES = [1, 2, 3, 4].map((n) => ({idx: 2 + n, name: `${OUT[n].name} (${OUT[n].letter})`, short: OUT[n].letter, color: OUT[n].color}));
-for (const s of RPM_SERIES) { const item = el("span"); const key = el("i"); key.style.background = s.color;
-  item.append(key, document.createTextNode(s.name)); $("rpm-legend").appendChild(item); }
 
 // ---- table, messages
 function statusKind(s) { return s === "accepted" ? "good" : s.startsWith("refused") ? "critical" : "warning"; }
@@ -356,8 +532,166 @@ function drawMsgs(d) {
     row.append(el("time", "", `${fmt(t, 0)} s`), el("span", "", text)); return row; }));
 }
 
+// ---- control
+async function act(payload) {
+  if (!TOKEN) return;
+  try {
+    const res = await fetch("/control", {method: "POST", cache: "no-store",
+      headers: {...HEADERS, "Content-Type": "application/json"}, body: JSON.stringify(payload)});
+    const d = res.ok ? await res.json() : {ok: false, text: res.status === 403
+      ? "the console refused this window (it is not the one this console opened)" : `the console refused it (${res.status})`};
+    if (!d.ok) { ui.note = `Not started: ${d.text}`; ui.noteKind = "critical"; }
+    else if (payload.action === "stop") { ui.note = d.text; ui.noteKind = "warning"; }
+  } catch (err) { ui.note = "Not sent: the console is not running"; ui.noteKind = "critical"; }
+}
+const num = (id) => Number($(id).value);
+$("lock").addEventListener("click", () => { ui.unlocked = !ui.unlocked; drawControl(); });
+for (const b of $("motor-seg").children) b.addEventListener("click", () => { ui.motor = b.dataset.m;
+  for (const o of $("motor-seg").children) o.setAttribute("aria-pressed", String(o === b)); });
+$("pct-range").addEventListener("input", () => { $("pct").value = $("pct-range").value; });
+$("pct").addEventListener("input", () => { $("pct-range").value = $("pct").value; });
+$("run").addEventListener("click", () => act({action: "run", motor: ui.motor, percent: num("pct"), seconds: num("secs")}));
+$("cycle").addEventListener("click", () => act({action: "cycle", motor: ui.motor, start: num("c-from"), stop: num("c-to"),
+  step: num("c-step"), seconds: num("secs"), rest: num("c-rest")}));
+$("stop").addEventListener("click", () => act({action: "stop"}));
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") act({action: "stop"}); });
+for (const b of document.querySelectorAll("[data-cal]")) b.addEventListener("click", () => act({action: "calibrate", name: b.dataset.cal}));
+$("accel-ok").addEventListener("click", () => { const step = ui.control && ui.control.accel.step;
+  if (step) act({action: "calibrate", name: "accel_position", step}); });
+$("accel-abandon").addEventListener("click", () => act({action: "calibrate", name: "accel_abandon"}));
+$("compass-save").addEventListener("click", () => act({action: "calibrate", name: "compass_accept"}));
+$("compass-cancel").addEventListener("click", () => act({action: "calibrate", name: "compass_cancel"}));
+for (const b of document.querySelectorAll("[data-s]")) b.addEventListener("click", () => {
+  const name = b.dataset.s; const payload = {action: "session", name};
+  if (name === "setup") payload.esc = $("s-esc").checked;
+  if (name === "static") payload.minutes = num("s-min");
+  act(payload); });
+$("s-order").addEventListener("click", () => act({action: "session", name: "motor_order", motor: ui.motor,
+  place: $("s-place").value, turns: $("s-turns").value}));
+$("s-note-add").addEventListener("click", async () => { const text = $("s-note").value.trim(); if (!text) return;
+  await act({action: "session", name: "note", text}); $("s-note").value = ""; });
+function setLine(id, kind, text) { const box = $(id); box.dataset.state = kind;
+  box.replaceChildren(el("span", "mark", MARK[kind]), el("span", "", text)); }
+const clockText = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+function drawSession(free) {
+  const c = ui.control, link = ui.link; const s = c && c.session;
+  $("s-motor").textContent = ui.motor;
+  for (const b of document.querySelectorAll("[data-s]")) {
+    const name = b.dataset.s;
+    b.disabled = name === "reconnect" ? !(c && c.enabled && TOKEN && ui.unlocked && !c.busy && link && link.error)
+      : !free || (name === "restore" && !(s && s.saved));
+    if (name === "restart" && s) b.classList.toggle("primary", !!s.restart_needed);
+  }
+  $("s-order").disabled = $("s-note-add").disabled = !(c && c.enabled && TOKEN && ui.unlocked);
+  if (!s) return;
+  const key = JSON.stringify(s.params);
+  if (key !== ui.paramsKey && s.params.length) { ui.paramsKey = key; const body = $("s-params"); body.replaceChildren();
+    for (const p of s.params) { const tr = el("tr");
+      const state = el("td", "line"); const kind = p.got === null ? "warning" : p.ok ? "good" : "idle";
+      state.dataset.state = kind;
+      state.append(el("span", "mark", MARK[kind]), el("span", "", p.got === null ? "no answer" : p.ok ? "set" : `now ${p.got}`));
+      tr.append(el("td", "", p.name), el("td", "n", String(p.want)), state); body.appendChild(tr); } }
+  setLine("s-setup", s.restart_needed ? "warning" : "idle", s.restart_needed ? "Restart the FC for the ESC telemetry parameters to take effect."
+    : s.saved ? "The values from before are saved; Set back writes them." : "Saves every parameter to a file first, then sets these.");
+  if (s.check) {
+    setLine("s-c-params", s.check.params === "yes" ? "good" : "warning", `Parameters: ${s.check.params === "yes" ? "as the session needs" : "NOT all set"}`);
+    setLine("s-c-esc", s.check.esc === "yes" ? "good" : "warning", `ESC telemetry: ${s.check.esc === "yes" ? "arrives" : "NONE (battery on the ESC? restart done?)"}`);
+    setLine("s-c-log", s.check.log === "yes" ? "good" : s.check.log === "no" ? "critical" : "warning",
+      `FC log on the SD card: ${s.check.log === "yes" ? "grows" : s.check.log === "no" ? "NONE" : "UNVERIFIED"}. ${s.check.log_text}`);
+  } else { setLine("s-c-params", "idle", "Parameters: not checked"); setLine("s-c-esc", "idle", "ESC telemetry: not checked");
+    setLine("s-c-log", "idle", "FC log on the SD card: not checked"); }
+  $("s-static").textContent = s.static ? `${clockText(s.static.left_s)} left of ${Math.round(s.static.total_s / 60)} min. Do not touch the table. Stop ends it.`
+    : "Do not touch the table while it runs. Stop ends it.";
+  const v = s.sensors || {}; const FIX = ["no GPS", "no fix", "2D fix", "3D fix", "DGPS", "RTK float", "RTK fixed"];
+  setLine("s-gps", v.gps_fix === null || v.gps_fix === undefined ? "idle" : v.gps_fix >= 3 ? "good" : "warning",
+    v.gps_fix === null || v.gps_fix === undefined ? "GPS: no data" : `GPS: ${FIX[v.gps_fix] || v.gps_fix}, ${v.gps_sats} satellites`);
+  setLine("s-baro", "idle", v.baro_hpa === null || v.baro_hpa === undefined ? "Barometer: no data"
+    : `Barometer: ${fmt(v.baro_hpa, 1)} hPa, ${fmt(v.baro_c, 1)} °C${v.imu_c !== null && v.imu_c !== undefined ? ` · IMU ${fmt(v.imu_c, 1)} °C` : ""}`);
+  const order = Object.keys(s.order).sort().map((m) => `${m}: ${s.order[m].place}, ${s.order[m].turns}`);
+  $("s-order-list").textContent = order.length ? order.join(" · ") : "Direction as seen from above.";
+}
+function resultKind(text) {
+  if (!text) return "idle";
+  if (["accepted", "done", "saved"].includes(text)) return "good";
+  if (text.startsWith("refused") || text.startsWith("failed") || text.includes("stopped")) return "critical";
+  if (text === "no answer") return "warning";
+  return "idle";
+}
+function noteKind(text) {
+  // A failure first: "logging setup failed: ..." must not pass as the step's good note.
+  if (text.includes("refused") || text.includes("failed")) return "critical";
+  if (/: accepted$|steps done$|min done$|^(logging setup|set back|FC restarted|the link is back|every parameter saved)/.test(text)) return "good";
+  if (/^check:|^note written|^motor [A-D]: /.test(text)) return "idle";
+  return "warning"; }
+const MARK = {good: "●", idle: "●", warning: "▲", critical: "✕"};
+function setResult(id, text) { const box = $(id); if (box.dataset.text === (text || "")) return;
+  box.dataset.text = text || ""; box.replaceChildren(); if (!text) return;
+  const kind = resultKind(text); box.dataset.state = kind;
+  box.append(el("span", "mark", MARK[kind]), el("span", "", text)); }
+function drawControl() {
+  const c = ui.control, link = ui.link;
+  const card = $("control");
+  // A window left open from an earlier console still shows this one's numbers, but its
+  // key is the old one: the console would refuse every button.
+  const oldWindow = !!(c && c.enabled && TOKEN && c.key_ok === false);
+  const can = !!(c && c.enabled && TOKEN) && !oldWindow;
+  card.classList.toggle("viewonly", !can);
+  const st = $("c-state"); let kind = "idle", text = "";
+  if (oldWindow) { kind = "warning"; text = "This window is from an earlier run of the console, so its buttons do not work. Close it and use the window that the new console opened."; }
+  else if (!can) text = "View only. To control from here, open the address that spin prints (it carries this session's key).";
+  else {
+    const lock = $("lock"); lock.dataset.state = ui.unlocked ? "warning" : "idle";
+    lock.querySelector(".mark").textContent = ui.unlocked ? "▲" : "●";
+    lock.querySelector(".txt").textContent = ui.unlocked ? "Unlocked: the buttons are live" : "Locked: click to unlock";
+    if (c.last !== ui.prevLast) { ui.prevLast = c.last; ui.note = c.last; ui.noteKind = noteKind(c.last); }
+    if (c.busy) { kind = "warning"; text = `Running: ${c.job}${c.cycle ? ` (step ${c.cycle[0]} of ${c.cycle[1]})` : ""}`; }
+    else if (ui.note) { kind = ui.noteKind; text = ui.note; }
+    else text = "Ready. Each run is the FC's own motor test and ends by itself, 5 s at most.";
+  }
+  st.dataset.state = kind; st.querySelector(".mark").textContent = MARK[kind]; st.querySelector(".txt").textContent = text;
+  const free = can && ui.unlocked && !c.busy && !(link && link.error);
+  drawSession(free);
+  const calRunning = can && (c.accel.active || c.compass.phase !== "idle");
+  $("run").disabled = $("cycle").disabled = !free || calRunning;
+  $("stop").disabled = !can;
+  const disarmed = !(link && link.armed);
+  for (const b of document.querySelectorAll("[data-cal]")) {
+    const name = b.dataset.cal;
+    b.disabled = !free || !disarmed || c.accel.active || c.compass.phase !== "idle";
+  }
+  if (!c) return;
+  for (const key of ["gyro", "baro", "level", "accel", "compass"]) setResult(`r-${key}`, c.results ? c.results[key] : "");
+  const accel = c.accel || {active: false};
+  $("accel-sub").hidden = !accel.active;
+  if (accel.active) {
+    $("accel-text").textContent = accel.abandoned ? "Abandoned on this side. The FC was not told and may still be calibrating, so motors and calibrations stay locked until the FC reports the end or is restarted (then start spin again)."
+      : accel.step ? `Position ${accel.step} of 6: place the vehicle ${accel.text}, hold it still, then press the button.`
+      : "Waiting for the FC to ask for a position.";
+    $("accel-ok").disabled = !free || !accel.step;
+    $("accel-abandon").disabled = !free || accel.abandoned;
+  }
+  const compass = c.compass || {phase: "idle", compasses: []};
+  $("compass-sub").hidden = compass.phase === "idle";
+  if (compass.phase !== "idle") {
+    const list = $("compass-list"); list.replaceChildren();
+    if (!compass.compasses.length) list.textContent = "Waiting for the FC's first progress message.";
+    for (const m of compass.compasses) {
+      const row = el("div"); const pct = m.done ? 100 : (m.pct || 0);
+      row.append(el("div", "", `Compass ${m.id + 1}: ${m.status}${m.done ? (m.fitness !== null ? `, fitness ${fmt(m.fitness, 1)}` : "") : `, ${pct} %`}`));
+      const meter = el("div", "meter"); const fill = el("i"); fill.style.width = `${pct}%`; meter.appendChild(fill); row.appendChild(meter);
+      list.appendChild(row);
+    }
+    const ok = compass.phase === "report" && compass.compasses.length && compass.compasses.every((m) => m.status === "success");
+    $("compass-save").disabled = !free || !ok;
+    $("compass-cancel").disabled = !free;
+  }
+}
+
 // ---- loop
 function render(d) {
+  ui.control = d.control; ui.link = d.link; drawControl();
+  const outputsKey = JSON.stringify(d.outputs || null);
+  if (outputsKey !== state.outputsKey) { state.outputsKey = outputsKey; applyOutputs(d.outputs || null); }
   const s = d.snap, link = d.link;
   if (link.error) pill("link", "critical", "Link stopped");
   else if (link.silent_s > 2) pill("link", "warning", `No data for ${fmt(link.silent_s, 0)} s`);
@@ -388,7 +722,7 @@ function render(d) {
 }
 async function tick() {
   try {
-    const res = await fetch(`/state.json?since=${state.since}`, {cache: "no-store"});
+    const res = await fetch(`/state.json?since=${state.since}`, {cache: "no-store", headers: HEADERS});
     const d = await res.json();
     for (const row of d.history) state.hist.push(row);
     if (d.history.length) state.since = d.history[d.history.length - 1][0];
