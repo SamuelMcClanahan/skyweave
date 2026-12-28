@@ -1,10 +1,7 @@
 """PhysX in Isaac Sim as the plant ([X7]).
 
-NOT RUN. This file was written on a machine with no NVIDIA GPU. It has never
-been executed. The first step on a GPU machine is ``python -m
-skyweave2.drone.fullsim plant-check --plant isaac`` (README.md, "GPU day"):
-it compares this plant with the reference plant and shows a wrong frame, unit
-or time step at once.
+The GPU day step 1 A/B check ran on Isaac Sim 6.3.0 (SIM-F41).
+See the fullsim README for the command and scope of the comparison.
 
 Run it with Isaac Sim's own Python (3.12). It imports only ``model``,
 ``forces``, ``frames``, ``rigid_body`` and ``bridge`` from this package, and
@@ -29,10 +26,9 @@ the 6.3 documentation, read on 2026-12-21; nothing was run):
   one step (``physxRigidBody:retainAccelerations`` is false by default), so
   it is applied again before each step. ``maxAngularVelocity`` is in degrees
   per second, and the default angular damping is 0.05, not 0.
-- Still NOT confirmed, so the A/B check must confirm them (each is marked
-  ``UNVERIFIED`` below): that the velocities are in the world frame, that
-  ``app.update()`` after ``play`` does no harm to the start state, and that
-  the scene's ``timeStepsPerSecond`` is what the step uses.
+- The seed 1 comparison checks the effective time step and world-frame
+  angular velocity through the motion they produce. It checks the start
+  state after settling, not the number of steps during initialization.
 
 World and body frames: Isaac world is ENU (x east, y north, z up), Isaac body
 is FLU. The plant interface is NED / FRD; ``frames`` converts. The body's
@@ -209,7 +205,7 @@ class IsaacPlant:
         SimulationManager.set_device("cpu")
         timeline.play()
         # The 6.3 examples update once after play "to allow physics to initialize".
-        # UNVERIFIED: this may advance physics by a frame; the settle below absorbs it.
+        # The A/B check uses the settled origin, allowing for motion during this update.
         self.app.update()
         self._body = rigid_prim(VEHICLE_PATH)
         self._prev_vel = np.zeros(3)
@@ -243,14 +239,13 @@ class IsaacPlant:
             torques=torque_w[None].astype(np.float32),
             local_frame=False,
         )
-        # One engine step of the scene's own time step (UNVERIFIED: that this is the
-        # timeStepsPerSecond written above; the climb row of the A/B check shows it).
+        # One scene time step per call, checked by the climb rows (SIM-F41).
         SimulationManager.step(steps=1)
 
         pos_enu, quat_enu_flu = self._pose()
         linear, angular = self._body.get_velocities()
         vel_enu = np.asarray(linear.numpy()[0], dtype=float)
-        # rad/s. UNVERIFIED: taken as world frame (the source does not say).
+        # World-frame rad/s, checked by the pitch and roll rows (SIM-F41).
         gyro_w = np.asarray(angular.numpy()[0], dtype=float)
         r_wb = quat_to_rot(quat_enu_flu)
         gyro_b = flu_to_frd(r_wb.T @ gyro_w)

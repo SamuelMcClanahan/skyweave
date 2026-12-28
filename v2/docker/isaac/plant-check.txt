@@ -1,0 +1,17 @@
+script   quantity    reference  worst diff     limit  ok
+climb    pos_m         23.6966     0.00015   0.49393  PASS
+climb    vel_mps       22.9215     0.00031   0.47843  PASS
+climb    gyro_rps       0.0000     0.00009   0.02000  PASS
+climb    angle_rad      0.0000     0.00000   0.00500  PASS
+yaw      pos_m         16.9281     0.00008   0.35856  PASS
+yaw      vel_mps       22.0824     0.00028   0.46165  PASS
+yaw      gyro_rps       1.5580     0.00009   0.05116  PASS
+yaw      angle_rad      0.3896     0.00001   0.01279  PASS
+pitch    pos_m         16.6776     0.00008   0.35355  PASS
+pitch    vel_mps       21.6400     0.00031   0.45280  PASS
+pitch    gyro_rps       2.3922     0.00009   0.06784  PASS
+pitch    angle_rad      0.3728     0.00001   0.01246  PASS
+roll     pos_m         16.6785     0.00009   0.35357  PASS
+roll     vel_mps       21.6397     0.00031   0.45279  PASS
+roll     gyro_rps       2.3749     0.00009   0.06750  PASS
+roll     angle_rad      0.3715     0.00001   0.01243  PASS

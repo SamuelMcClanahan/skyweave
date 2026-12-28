@@ -14,6 +14,7 @@ dirs=(
   "$isaac_dir/cache/main"
   "$isaac_dir/cache/computecache"
   "$isaac_dir/cache/kit"
+  "$isaac_dir/kit-data"
   "$isaac_dir/logs"
   "$isaac_dir/config"
   "$isaac_dir/data"
@@ -34,6 +35,7 @@ exec docker run --runtime=nvidia --name isaac --rm --gpus all --network host -u 
   -v "$isaac_dir/cache/main:/isaac-sim/.cache" \
   -v "$isaac_dir/cache/kit:/isaac-sim/kit/cache" \
   -v "$isaac_dir/cache/computecache:/isaac-sim/.nv/ComputeCache" \
+  -v "$isaac_dir/kit-data:/isaac-sim/kit/data" \
   -v "$isaac_dir/logs:/isaac-sim/.nvidia-omniverse/logs" \
   -v "$isaac_dir/config:/isaac-sim/.nvidia-omniverse/config" \
   -v "$isaac_dir/data:/isaac-sim/.local/share/ov/data" \

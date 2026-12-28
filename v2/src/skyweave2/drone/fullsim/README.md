@@ -23,7 +23,7 @@ ArduCopter 4.7.0 SITL (--model JSON)
       |                        v  one force + one torque
       |                  a plant (rigid body)
       |                    - rigid_body.ReferencePlant   no GPU (tested here)
-      |                    - isaac_plant.IsaacPlant      PhysX (NOT RUN yet)
+      |                    - isaac_plant.IsaacPlant      PhysX (SIM-F41)
       v
   JSON reply: time, gyro, acceleration, position, velocity, attitude,
               battery voltage and current, wind
@@ -185,11 +185,9 @@ environments run side by side: Isaac Sim's for the bridge, the plant and
 the pictures, this repo's for SITL and the pilot script. The Isaac side
 imports this package from source and needs only numpy and PyYAML.
 
-`isaac_plant.py` and `isaac_world.py` have never run with Isaac Sim. What
-has run, on the Mac: every test of `tests/drone/test_x_fullsim*.py` on the
-reference plant, and the lines that write the USD stage (vehicle, scene,
-balloon), on a plain USD stage with no Isaac Sim (SIM-F36). The lines that
-call Isaac Sim were written from its v6.3.0 source and are not run.
+The [Brev setup scripts](../../../../docker/isaac/README.md) reproduce the
+host and container setup in SIM-F40. SIM-F41 records the first PhysX A/B run.
+The earlier plain USD stage checks are in SIM-F36.
 
 Do the steps in order. Each one isolates one kind of fault. Stop at the
 first step that fails and read its table.
