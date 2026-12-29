@@ -157,6 +157,8 @@ def _loop(args: argparse.Namespace) -> int:
             vehicle=args.vehicle,
             variation=variation,
             physics_hz=args.physics_hz,
+            camera_fps=args.camera_fps,
+            camera_latency_ms=args.camera_latency_ms,
         ),
     )
     plant = json.loads(
@@ -246,6 +248,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--plant", choices=("reference", "isaac"), default="reference")
     p.add_argument("--instance", type=int, default=None, help="SITL instance base")
     p.add_argument("--physics-hz", type=int, default=DEFAULT_PHYSICS_HZ)
+    p.add_argument(
+        "--camera-fps",
+        type=float,
+        default=None,
+        help="loop: camera frame rate in frames per second (> 0)",
+    )
+    p.add_argument(
+        "--camera-latency-ms",
+        type=float,
+        default=None,
+        help="loop: camera latency in milliseconds (>= 0)",
+    )
     p.add_argument("--speedup", type=float, default=None)
     p.add_argument("--seed", type=int, required=True, help="seed of the gusts or loop run")
     p.add_argument("--wind-ned", type=float, nargs=3, default=(0.0, 0.0, 0.0),

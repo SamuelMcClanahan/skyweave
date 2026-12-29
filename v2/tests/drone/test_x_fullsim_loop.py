@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -405,3 +405,190 @@ def test_x12_s2_lands_on_the_fullsim_reference_plant(
     counters = plant["bridge_counters"]
     assert (counters["duplicates"], counters["skipped"], counters["restarts"]) == (0, 0, 0)
     assert result.scorecard_path.is_file()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    (
+        ("camera_fps", 0),
+        ("camera_fps", -1),
+        ("camera_fps", float("nan")),
+        ("camera_fps", float("inf")),
+        ("camera_fps", True),
+        ("camera_latency_ms", -1),
+        ("camera_latency_ms", float("nan")),
+        ("camera_latency_ms", True),
+    ),
+    ids=(
+        "fps-zero",
+        "fps-negative",
+        "fps-nan",
+        "fps-inf",
+        "fps-bool",
+        "latency-negative",
+        "latency-nan",
+        "latency-bool",
+    ),
+)
+def test_x12_f49_plant_spec_refuses_invalid_camera_numbers(
+    name: str, value: object
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: numeric camera overrides refuse
+    booleans and non-finite, non-positive frame rates or negative latency."""
+    with pytest.raises(ValueError) as excinfo:
+        PlantSpec(**{name: value})
+    message = str(excinfo.value)
+    assert name in message
+    assert repr(value) in message
+
+
+def test_x12_f49_plant_spec_accepts_zero_camera_latency() -> None:
+    """[X12] (Provisional), finding SIM-F49: zero camera latency is valid and
+    leaves an unset frame rate as ``None``."""
+    spec = PlantSpec(camera_latency_ms=0.0)
+    assert spec.camera_latency_ms == 0.0
+    assert spec.camera_fps is None
+
+
+def test_x12_f49_camera_numbers_replace_only_their_fields(
+    probe_spec: RunSpec,
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: numeric camera overrides change
+    only fps and latency, rebuild the script and switch against the new world,
+    and preserve every other camera field."""
+    base = FullsimLoop(probe_spec, PlantSpec())
+    loop = FullsimLoop(
+        probe_spec,
+        PlantSpec(camera_fps=5.0, camera_latency_ms=200.0),
+    )
+    expected_camera = replace(base.world.camera, fps=5.0, latency_ms=200.0)
+    assert loop.world.camera == expected_camera
+    assert loop.world.camera.fps == 5.0
+    assert loop.world.camera.latency_ms == 200.0
+    assert loop.world is not base.world
+    assert loop.script is not base.script
+    assert loop.script.world is loop.world
+    assert loop.script.latency_ms == math.ceil(200.0)
+    assert loop._switch == loop.script.initial_switch
+
+
+def test_x12_f49_camera_number_overrides_only_what_it_sets(
+    probe_spec: RunSpec,
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: an fps override after named
+    bench timing keeps the named timing's 1334 ms latency and other fields."""
+    preset = BENCH_TIMING_20261221["cubie_cpu_hot"]
+    loop = FullsimLoop(
+        probe_spec,
+        PlantSpec(camera_timing="cubie_cpu_hot", camera_fps=5.0),
+    )
+    assert loop.world.camera.fps == 5.0
+    assert loop.world.camera.latency_ms == preset["latency_ms"] == 1334.0
+    assert loop.world.camera.latency_jitter_ms == preset["latency_jitter_ms"]
+    assert loop.script.latency_ms == math.ceil(1334.0)
+
+
+def test_x12_f49_camera_combination_keeps_camera_config_error(
+    probe_spec: RunSpec,
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: a numeric override that leaves a
+    named timing's stamp after its delivery lets CameraSimConfig's ValueError
+    pass through unchanged."""
+    with pytest.raises(ValueError, match="the stamp can be"):
+        FullsimLoop(
+            probe_spec,
+            PlantSpec(camera_timing="cubie_cpu_hot", camera_latency_ms=50.0),
+        )
+
+
+def test_x12_f49_plant_json_records_camera_numbers(
+    probe_spec: RunSpec,
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: plant.json records the numeric
+    camera overrides beside the named camera timing, as null when unset."""
+    overridden = FullsimLoop(
+        probe_spec,
+        PlantSpec(camera_fps=5.0, camera_latency_ms=200.0),
+    )
+    overridden._write_plant()
+    plant = json.loads(
+        (probe_spec.out_dir / "plant.json").read_text(encoding="utf-8")
+    )
+    assert plant["camera_timing"] is None
+    assert plant["camera_fps"] == 5.0
+    assert plant["camera_latency_ms"] == 200.0
+
+    nominal = FullsimLoop(probe_spec, PlantSpec())
+    nominal._write_plant()
+    plant = json.loads(
+        (probe_spec.out_dir / "plant.json").read_text(encoding="utf-8")
+    )
+    assert plant["camera_fps"] is None
+    assert plant["camera_latency_ms"] is None
+
+
+def test_x12_f49_loop_command_passes_camera_numbers_without_sitl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: the ``loop`` command forwards
+    ``--camera-fps`` and ``--camera-latency-ms`` into PlantSpec without
+    starting SITL or opening sockets."""
+    from types import SimpleNamespace
+
+    import skyweave2.drone.fullsim.loop as loop_module
+    import skyweave2.drone.sitl as sitl_module
+    from skyweave2.drone.fullsim.__main__ import main
+
+    recorded: list[tuple[RunSpec, PlantSpec]] = []
+
+    def fake_ensure_sitl() -> SitlPaths:
+        return SitlPaths(
+            binary=tmp_path / "arducopter",
+            parm=tmp_path / "copter.parm",
+        )
+
+    def fake_run_fullsim(spec: RunSpec, plant: PlantSpec) -> SimpleNamespace:
+        recorded.append((spec, plant))
+        spec.out_dir.mkdir(parents=True, exist_ok=True)
+        (spec.out_dir / "plant.json").write_text(
+            json.dumps({"vehicle": plant.vehicle}),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            spec=spec,
+            scorecard={"passed": True, "final_state": "landed", "checks": []},
+            end_reason=END_LANDED,
+            replay_ok=True,
+        )
+
+    monkeypatch.setattr(sitl_module, "ensure_sitl", fake_ensure_sitl)
+    monkeypatch.setattr(loop_module, "run_fullsim", fake_run_fullsim)
+
+    status = main(
+        [
+            "loop",
+            "--scenario",
+            "S2",
+            "--seed",
+            "1",
+            "--out",
+            str(tmp_path),
+            "--vehicle",
+            "cone_x_tmotor",
+            "--camera-fps",
+            "5",
+            "--camera-latency-ms",
+            "200",
+        ]
+    )
+
+    assert status == 0
+    assert len(recorded) == 1
+    _spec, plant = recorded[0]
+    assert plant.camera_fps == 5.0
+    assert plant.camera_latency_ms == 200.0
+    report = json.loads(capsys.readouterr().out)
+    assert report["scenario"] == "S2"
+    assert report["seed"] == 1

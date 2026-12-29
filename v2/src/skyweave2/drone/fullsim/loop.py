@@ -156,8 +156,31 @@ class PlantSpec:
     variation: Variation = Variation()
     physics_hz: int = DEFAULT_PHYSICS_HZ
     camera_timing: str | None = None
+    camera_fps: float | None = None
+    camera_latency_ms: float | None = None
     wind: HarnessWind | None = None
     replace_wind: bool = False
+
+    def __post_init__(self) -> None:
+        if self.camera_fps is not None and (
+            isinstance(self.camera_fps, bool)
+            or not isinstance(self.camera_fps, (int, float))
+            or not math.isfinite(self.camera_fps)
+            or self.camera_fps <= 0.0
+        ):
+            raise ValueError(
+                f"camera_fps must be a finite number > 0, got {self.camera_fps!r}"
+            )
+        if self.camera_latency_ms is not None and (
+            isinstance(self.camera_latency_ms, bool)
+            or not isinstance(self.camera_latency_ms, (int, float))
+            or not math.isfinite(self.camera_latency_ms)
+            or self.camera_latency_ms < 0.0
+        ):
+            raise ValueError(
+                "camera_latency_ms must be a finite number >= 0, "
+                f"got {self.camera_latency_ms!r}"
+            )
 
 
 def plant_wind(world_wind: HarnessWind | None, seed: int) -> Wind | None:
@@ -193,6 +216,13 @@ class FullsimLoop(ClosedLoop):
                 world,
                 camera=with_bench_timing(world.camera, plant.camera_timing),
             )
+        camera_updates: dict[str, float] = {}
+        if plant.camera_fps is not None:
+            camera_updates["fps"] = plant.camera_fps
+        if plant.camera_latency_ms is not None:
+            camera_updates["latency_ms"] = plant.camera_latency_ms
+        if camera_updates:
+            world = replace(world, camera=replace(world.camera, **camera_updates))
         if plant.replace_wind:
             world = replace(world, wind=plant.wind)
         if world is not self.world:
@@ -270,6 +300,8 @@ class FullsimLoop(ClosedLoop):
             "variation": asdict(self.plant_spec.variation),
             "physics_hz": self.plant_spec.physics_hz,
             "camera_timing": self.plant_spec.camera_timing,
+            "camera_fps": self.plant_spec.camera_fps,
+            "camera_latency_ms": self.plant_spec.camera_latency_ms,
             "wind": None if self.world.wind is None else self.world.wind.to_obj(),
             "fc_params": self._fc_settings(),
             "bridge_counters": asdict(self.bridge_counters),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import itertools
 import math
 import multiprocessing
 import subprocess
@@ -49,6 +50,9 @@ _COM_FIELDS = {
     "com_offset_z_m": 2,
 }
 NUMERIC_AXES = _SCALE_FIELDS + tuple(_COM_FIELDS) + ("wind_mps",)
+CAMERA_AXES = ("camera_fps", "camera_latency_ms")
+GRID_AXES = NUMERIC_AXES + CAMERA_AXES
+MAX_GRID_CASES = 256
 
 # Provisional: the sweep assumes gusts are 10 % of steady wind and settle in 2 s.
 WIND_GUST_FRACTION = 0.10
@@ -98,6 +102,25 @@ class AxisSpec:
 
 
 @dataclass(frozen=True, kw_only=True)
+class GridSpec:
+    """The camera/vehicle grid and its provenance, in file order."""
+
+    label: str
+    source: str
+    values: tuple[tuple[str, tuple[float, ...]], ...]
+
+    def to_obj(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "source": self.source,
+            "values": {
+                name: [float(value) for value in values]
+                for name, values in self.values
+            },
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
 class SweepPlan:
     """A checked sweep plan. ``axes`` and ``camera_timing`` preserve file order."""
 
@@ -110,9 +133,10 @@ class SweepPlan:
     random_cases: int
     axes: tuple[AxisSpec, ...]
     camera_timing: tuple[str | None, ...]
+    grid: GridSpec | None = None
 
     def to_obj(self) -> dict[str, Any]:
-        return {
+        out = {
             "schema": self.schema,
             "name": self.name,
             "vehicle": self.vehicle,
@@ -123,6 +147,9 @@ class SweepPlan:
             "axes": {axis.name: axis.to_obj() for axis in self.axes},
             "camera_timing": list(self.camera_timing),
         }
+        if self.grid is not None:
+            out["grid"] = self.grid.to_obj()
+        return out
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -166,6 +193,8 @@ class Case:
                     change_tc_s=WIND_CHANGE_TIME_S,
                 )
 
+        camera_fps = self.values.get("camera_fps")
+        camera_latency_ms = self.values.get("camera_latency_ms")
         return PlantSpec(
             vehicle=self.vehicle,
             variation=Variation(
@@ -173,6 +202,10 @@ class Case:
                 com_offset_m=(offset[0], offset[1], offset[2]),
             ),
             camera_timing=self.camera_timing,
+            camera_fps=None if camera_fps is None else float(camera_fps),
+            camera_latency_ms=(
+                None if camera_latency_ms is None else float(camera_latency_ms)
+            ),
             wind=wind,
             replace_wind=replace_wind,
         )
@@ -244,6 +277,16 @@ def _required_string(doc: Mapping[str, Any], key: str) -> str:
     return value
 
 
+def _label_source(raw: Mapping[str, Any], where: str) -> tuple[str, str]:
+    label = raw["label"]
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"{where}: label must be a non-empty string")
+    source = raw["source"]
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError(f"{where}: source must be a non-empty string")
+    return label, source
+
+
 def _axis_spec(name: Any, raw: Any) -> AxisSpec:
     if not isinstance(name, str) or name not in NUMERIC_AXES:
         raise ValueError(f"unknown axis name {name!r}; allowed: {', '.join(NUMERIC_AXES)}")
@@ -269,12 +312,7 @@ def _axis_spec(name: Any, raw: Any) -> AxisSpec:
         raise ValueError(f"axis {name!r}: a scale factor must be > 0")
     if name == "wind_mps" and (low < 0.0 or high >= 30.0):
         raise ValueError(f"axis {name!r}: wind range must lie in [0, 30) m/s")
-    label = raw["label"]
-    if not isinstance(label, str) or not label.strip():
-        raise ValueError(f"axis {name!r}: label must be a non-empty string")
-    source = raw["source"]
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError(f"axis {name!r}: source must be a non-empty string")
+    label, source = _label_source(raw, f"axis {name!r}")
     return AxisSpec(
         name=name,
         low=low,
@@ -285,11 +323,81 @@ def _axis_spec(name: Any, raw: Any) -> AxisSpec:
     )
 
 
+def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
+    if not isinstance(raw, Mapping):
+        raise ValueError("grid must be a mapping")
+    expected = {"label", "source", "values"}
+    unknown = set(raw) - expected
+    missing = expected - set(raw)
+    if unknown or missing:
+        raise ValueError(
+            f"grid: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}"
+        )
+    label, source = _label_source(raw, "grid")
+    raw_values = raw["values"]
+    if not isinstance(raw_values, Mapping) or not raw_values:
+        raise ValueError("grid values must be a non-empty mapping")
+
+    parsed: list[tuple[str, tuple[float, ...]]] = []
+    for name, raw_list in raw_values.items():
+        if not isinstance(name, str) or name not in GRID_AXES:
+            raise ValueError(
+                f"unknown grid axis name {name!r}; allowed: {', '.join(GRID_AXES)}"
+            )
+        if name in axis_names:
+            raise ValueError(f"grid axis {name!r} may not also appear in axes")
+        if not isinstance(raw_list, list) or not raw_list:
+            raise ValueError(f"grid axis {name!r} values must be a non-empty list")
+        values: list[float] = []
+        seen: set[float] = set()
+        for raw_value in raw_list:
+            if (
+                isinstance(raw_value, bool)
+                or not isinstance(raw_value, (int, float))
+                or not math.isfinite(raw_value)
+            ):
+                raise ValueError(
+                    f"grid axis {name!r} value must be a finite number, "
+                    f"got {raw_value!r}"
+                )
+            value = float(raw_value)
+            if name == "camera_fps" and value <= 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be > 0, got {raw_value!r}"
+                )
+            if name == "camera_latency_ms" and value < 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
+                )
+            if name in _SCALE_FIELDS and value <= 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be > 0, got {raw_value!r}"
+                )
+            if name == "wind_mps" and (value < 0.0 or value >= 30.0):
+                raise ValueError(
+                    f"grid axis {name!r} value must lie in [0, 30) m/s, "
+                    f"got {raw_value!r}"
+                )
+            if value in seen:
+                raise ValueError(
+                    f"grid axis {name!r} has duplicate value {raw_value!r}"
+                )
+            seen.add(value)
+            values.append(value)
+        parsed.append((name, tuple(values)))
+    product = math.prod(len(values) for _, values in parsed)
+    if product > MAX_GRID_CASES:
+        raise ValueError(
+            f"grid case product {product} exceeds the maximum of {MAX_GRID_CASES}"
+        )
+    return GridSpec(label=label, source=source, values=tuple(parsed))
+
+
 def plan_from_obj(doc: Any) -> SweepPlan:
     """Check a parsed plan and build :class:`SweepPlan`."""
     if not isinstance(doc, Mapping):
         raise ValueError("a sweep plan must be a mapping")
-    expected = {
+    required = {
         "schema",
         "name",
         "vehicle",
@@ -300,8 +408,9 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         "axes",
         "camera_timing",
     }
+    expected = required | {"grid"}
     unknown = set(doc) - expected
-    missing = expected - set(doc)
+    missing = required - set(doc)
     if unknown or missing:
         raise ValueError(
             f"sweep plan: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}"
@@ -334,6 +443,13 @@ def plan_from_obj(doc: Any) -> SweepPlan:
     if not isinstance(raw_axes, Mapping):
         raise ValueError("axes must be a mapping")
     axes = tuple(_axis_spec(axis_name, raw) for axis_name, raw in raw_axes.items())
+    grid = (
+        _grid_spec(doc["grid"], {axis.name for axis in axes})
+        if "grid" in doc
+        else None
+    )
+    if random_cases > 0 and not axes:
+        raise ValueError("random_cases > 0 requires a non-empty axes mapping")
 
     raw_camera = doc["camera_timing"]
     if not isinstance(raw_camera, list) or not raw_camera:
@@ -361,6 +477,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         random_cases=random_cases,
         axes=axes,
         camera_timing=tuple(camera_timing),
+        grid=grid,
     )
 
 
@@ -383,6 +500,9 @@ def _base_values(plan: SweepPlan) -> dict[str, float | None]:
             values[axis.name] = 0.0
         else:
             values[axis.name] = 1.0
+    if plan.grid is not None:
+        for name, _ in plan.grid.values:
+            values.setdefault(name, None)
     return values
 
 
@@ -395,6 +515,9 @@ def _case_names(plan: SweepPlan) -> list[str]:
     for axis in plan.axes:
         names.extend((f"{axis.name}-low", f"{axis.name}-high"))
     names.extend(_camera_case_name(timing) for timing in plan.camera_timing[1:])
+    if plan.grid is not None:
+        product = math.prod(len(values) for _, values in plan.grid.values)
+        names.extend(f"grid-{index:03d}" for index in range(1, product + 1))
     names.extend(f"random-{index:03d}" for index in range(1, plan.random_cases + 1))
     return names
 
@@ -433,6 +556,22 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
                 vehicle=plan.vehicle,
             )
         )
+    if plan.grid is not None:
+        value_lists = [values for _, values in plan.grid.values]
+        for index, combination in enumerate(
+            itertools.product(*value_lists), start=1
+        ):
+            values = dict(base)
+            for (name, _), value in zip(plan.grid.values, combination, strict=True):
+                values[name] = value
+            out.append(
+                Case(
+                    name=f"grid-{index:03d}",
+                    values=values,
+                    camera_timing=first_camera,
+                    vehicle=plan.vehicle,
+                )
+            )
 
     rng = np.random.default_rng([seed, _RANDOM_CASE_STREAM])
     for index in range(1, plan.random_cases + 1):
@@ -611,7 +750,13 @@ def write_results_csv(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     axis_names = [axis.name for axis in plan.axes]
-    columns = (*CSV_COLUMNS, *axis_names, *CSV_TAIL_COLUMNS)
+    grid_names = (
+        []
+        if plan.grid is None
+        else [name for name, _ in plan.grid.values if name not in axis_names]
+    )
+    value_names = [*axis_names, *grid_names]
+    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS)
     with target.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
@@ -628,7 +773,7 @@ def write_results_csv(
                 "miss_m": _csv_value(row.miss_m),
                 "error": _csv_value(row.error),
             }
-            for name in axis_names:
+            for name in value_names:
                 record[name] = _csv_value(row.values.get(name))
             writer.writerow(record)
 
@@ -774,11 +919,14 @@ def run_sweep(
 
 
 __all__ = [
+    "CAMERA_AXES",
+    "GRID_AXES",
     "NUMERIC_AXES",
     "WIND_CHANGE_TIME_S",
     "WIND_GUST_FRACTION",
     "AxisSpec",
     "Case",
+    "GridSpec",
     "RunRow",
     "SweepPlan",
     "all_runs_normal",

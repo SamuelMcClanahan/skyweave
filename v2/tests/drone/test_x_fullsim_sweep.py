@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -12,20 +13,28 @@ from typing import Any
 import pytest
 import yaml
 
+from skyweave2.drone.fullsim.loop import Variation
 from skyweave2.drone.fullsim.sweep import (
+    CAMERA_AXES,
     WIND_CHANGE_TIME_S,
     WIND_GUST_FRACTION,
+    GridSpec,
     RunRow,
     all_runs_normal,
     cases,
     load_plan,
+    plan_from_obj,
     plan_id,
     write_results_csv,
     write_summary,
 )
+from skyweave2.drone.packets import canonical_json
 
 PLAN_PATH = (
     Path(__file__).resolve().parents[2] / "configs" / "fullsim_sweep_first.yaml"
+)
+CAMERA_PLAN_PATH = (
+    Path(__file__).resolve().parents[2] / "configs" / "fullsim_sweep_camera.yaml"
 )
 
 
@@ -371,3 +380,320 @@ def test_x12_sweep_command_refuses_missing_plan_or_out() -> None:
         main(["sweep", "--seed", "1"])
     with pytest.raises(SystemExit, match="--out"):
         main(["sweep", "--seed", "1", "--plan", str(PLAN_PATH)])
+
+
+def _grid_doc() -> dict[str, Any]:
+    with open(CAMERA_PLAN_PATH, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def test_x12_f49_camera_grid_plan_loads_and_expands_cases() -> None:
+    """[X12] (Provisional), finding SIM-F49: the camera plan loads as a
+    6-by-6 full product after nominal, with the first axis outermost and
+    numeric camera values carried into each plant."""
+    plan = load_plan(CAMERA_PLAN_PATH)
+    assert CAMERA_AXES == ("camera_fps", "camera_latency_ms")
+    assert plan.name == "camera"
+    assert plan.axes == ()
+    assert plan.camera_timing == (None,)
+    assert plan.random_cases == 0
+    assert plan.grid == GridSpec(
+        label="Provisional",
+        source=(
+            "between the harness's default camera (60 frames per second, 27.3 ms) "
+            "and the bench record cubie_cpu_hot (0.7 frames per second, 1334 ms; "
+            "SIM-F23); the steps are the planner's choice"
+        ),
+        values=(
+            ("camera_fps", (30.0, 10.0, 5.0, 3.0, 2.0, 1.0)),
+            ("camera_latency_ms", (50.0, 100.0, 200.0, 400.0, 700.0, 1000.0)),
+        ),
+    )
+    all_cases = cases(plan, seed=1)
+    assert [case.name for case in all_cases] == ["nominal"] + [
+        f"grid-{index:03d}" for index in range(1, 37)
+    ]
+    by_name = {case.name: case for case in all_cases}
+    nominal = by_name["nominal"]
+    assert nominal.values == {"camera_fps": None, "camera_latency_ms": None}
+    assert nominal.camera_timing is None
+    expected_edges = {
+        "grid-001": (30.0, 50.0),
+        "grid-006": (30.0, 1000.0),
+        "grid-007": (10.0, 50.0),
+        "grid-036": (1.0, 1000.0),
+    }
+    for name, (fps, latency_ms) in expected_edges.items():
+        case = by_name[name]
+        assert case.values["camera_fps"] == fps
+        assert case.values["camera_latency_ms"] == latency_ms
+        assert case.camera_timing == plan.camera_timing[0]
+    for case in all_cases[1:]:
+        assert case.camera_timing is None
+        plant = case.plant_spec(seed=17)
+        assert plant.variation == Variation()
+        assert plant.camera_timing is None
+        assert plant.camera_fps == case.values["camera_fps"]
+        assert plant.camera_latency_ms == case.values["camera_latency_ms"]
+
+
+def test_x12_f49_legacy_plan_omits_grid_and_keeps_its_id() -> None:
+    """[X12] (Provisional), finding SIM-F49: a plan without a grid has no
+    ``grid`` key in ``to_obj()`` and hashes the same material as the legacy
+    YAML plan fields."""
+    raw = _raw_plan()
+    expected_plan = {
+        "schema": raw["schema"],
+        "name": raw["name"],
+        "vehicle": raw["vehicle"],
+        "law": raw["law"],
+        "scenarios": list(raw["scenarios"]),
+        "seeds_per_case": raw["seeds_per_case"],
+        "random_cases": raw["random_cases"],
+        "axes": {
+            name: {
+                "low": float(axis["low"]),
+                "high": float(axis["high"]),
+                "scale": axis["scale"],
+                "label": axis["label"],
+                "source": axis["source"],
+            }
+            for name, axis in raw["axes"].items()
+        },
+        "camera_timing": list(raw["camera_timing"]),
+    }
+    versions = {"skyweave2": "0.1.0", "arducopter": "4.7.0"}
+    expected_material = {
+        "plan": expected_plan,
+        "seed": 9,
+        "versions": versions,
+        "git_revision": "revision-a",
+    }
+    expected_id = hashlib.sha256(canonical_json(expected_material)).hexdigest()
+    plan = load_plan(PLAN_PATH)
+    assert "grid" not in plan.to_obj()
+    assert plan_id(plan, 9, versions, "revision-a") == expected_id
+
+
+def _grid_unknown_name(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"] = {"not_an_axis": [1.0]}
+
+
+def _grid_in_both_axes_and_grid(doc: dict[str, Any]) -> None:
+    doc["axes"]["mass"] = copy.deepcopy(_raw_plan()["axes"]["mass"])
+    doc["grid"]["values"]["mass"] = [0.9]
+
+
+def _grid_empty_list(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_fps"] = []
+
+
+def _grid_duplicate(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_fps"] = [30, 30]
+
+
+def _grid_nan(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_fps"] = [float("nan")]
+
+
+def _grid_inf(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_latency_ms"] = [float("inf")]
+
+
+def _grid_bool(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_fps"] = [True]
+
+
+def _grid_zero_fps(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_fps"] = [0]
+
+
+def _grid_negative_latency(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"]["camera_latency_ms"] = [-50]
+
+
+def _grid_negative_scale(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"] = {"mass": [-0.5, 0.5]}
+
+
+def _grid_product_too_large(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"] = {
+        "camera_fps": [float(value) for value in range(1, 18)],
+        "camera_latency_ms": [float(value) for value in range(1, 17)],
+    }
+
+
+def _grid_missing_label(doc: dict[str, Any]) -> None:
+    del doc["grid"]["label"]
+
+
+def _grid_missing_source(doc: dict[str, Any]) -> None:
+    del doc["grid"]["source"]
+
+
+def _grid_extra_key(doc: dict[str, Any]) -> None:
+    doc["grid"]["extra"] = 1
+
+
+def _grid_empty_values(doc: dict[str, Any]) -> None:
+    doc["grid"]["values"] = {}
+
+
+def _grid_not_mapping(doc: dict[str, Any]) -> None:
+    doc["grid"] = []
+
+
+def _grid_camera_axis_in_axes(doc: dict[str, Any]) -> None:
+    doc["axes"]["camera_fps"] = copy.deepcopy(_raw_plan()["axes"]["mass"])
+
+
+def _grid_random_without_axes(doc: dict[str, Any]) -> None:
+    doc["random_cases"] = 1
+
+
+@pytest.mark.parametrize(
+    ("mutate", "needles"),
+    (
+        (_grid_unknown_name, ("not_an_axis",)),
+        (_grid_in_both_axes_and_grid, ("mass", "axes")),
+        (_grid_empty_list, ("camera_fps",)),
+        (_grid_duplicate, ("camera_fps", "duplicate", "30")),
+        (_grid_nan, ("camera_fps", "nan")),
+        (_grid_inf, ("camera_latency_ms", "inf")),
+        (_grid_bool, ("camera_fps", "True")),
+        (_grid_zero_fps, ("camera_fps", "0")),
+        (_grid_negative_latency, ("camera_latency_ms", "-50")),
+        (_grid_negative_scale, ("mass", "-0.5")),
+        (_grid_product_too_large, ("272", "256")),
+        (_grid_missing_label, ("label",)),
+        (_grid_missing_source, ("source",)),
+        (_grid_extra_key, ("extra",)),
+        (_grid_empty_values, ("values",)),
+        (_grid_not_mapping, ("grid",)),
+        (_grid_camera_axis_in_axes, ("camera_fps",)),
+        (_grid_random_without_axes, ("random_cases",)),
+    ),
+    ids=(
+        "unknown-grid-name",
+        "axis-and-grid-overlap",
+        "empty-value-list",
+        "duplicate-value",
+        "non-finite-nan",
+        "non-finite-inf",
+        "bool-value",
+        "fps-zero",
+        "negative-latency",
+        "negative-scale",
+        "product-over-256",
+        "missing-label",
+        "missing-source",
+        "extra-grid-key",
+        "empty-values-map",
+        "grid-not-mapping",
+        "camera-name-under-axes",
+        "random-cases-without-axes",
+    ),
+)
+def test_x12_f49_sweep_grid_refuses_invalid_input(
+    mutate: Callable[[dict[str, Any]], None],
+    needles: tuple[str, ...],
+) -> None:
+    """[X12] (Provisional), finding SIM-F49: malformed grids, invalid values,
+    duplicate axes, oversized products and random draws without axes are
+    refused with the offending key or value named."""
+    doc = _grid_doc()
+    mutate(doc)
+    with pytest.raises(ValueError) as excinfo:
+        plan_from_obj(doc)
+    message = str(excinfo.value)
+    for needle in needles:
+        assert needle in message
+
+
+def test_x12_f49_random_cases_do_not_draw_grid_axes() -> None:
+    """[X12] (Provisional), finding SIM-F49: with an ordinary axis available,
+    random cases draw only that axis and leave camera grid values unset."""
+    doc = _grid_doc()
+    doc["axes"]["mass"] = copy.deepcopy(_raw_plan()["axes"]["mass"])
+    doc["random_cases"] = 1
+    plan = plan_from_obj(doc)
+    random_case = cases(plan, seed=1)[-1]
+    assert random_case.name == "random-001"
+    assert set(random_case.values) == {"mass"}
+    plant = random_case.plant_spec(seed=1)
+    assert plant.camera_fps is None
+    assert plant.camera_latency_ms is None
+
+
+def test_x12_f49_csv_appends_grid_columns_after_axes(tmp_path: Path) -> None:
+    """[X12] (Provisional), finding SIM-F49: with a grid, CSV columns append
+    grid-only names after ordinary axes and leave the nominal camera cells
+    empty. The rows are hand-made test inputs."""
+    raw_axis = copy.deepcopy(_raw_plan()["axes"]["mass"])
+    plan = plan_from_obj(
+        {
+            "schema": "skyweave.fullsim.sweep/1",
+            "name": "csv-grid",
+            "vehicle": "cone_x_tmotor",
+            "law": "pure_pursuit",
+            "scenarios": ["S2"],
+            "seeds_per_case": 1,
+            "random_cases": 0,
+            "axes": {"mass": raw_axis},
+            "camera_timing": [None],
+            "grid": {
+                "label": "Provisional",
+                "source": "test values",
+                "values": {
+                    "camera_fps": [30.0, 10.0],
+                    "camera_latency_ms": [50.0, 100.0],
+                },
+            },
+        }
+    )
+    rows = [
+        RunRow(
+            case="nominal",
+            scenario="S2",
+            seed=1,
+            values={"mass": 1.0, "camera_fps": None, "camera_latency_ms": None},
+            end_reason="landed",
+            replay_ok=True,
+            passed=True,
+        ),
+        RunRow(
+            case="grid-001",
+            scenario="S2",
+            seed=1,
+            values={"mass": 1.0, "camera_fps": 30.0, "camera_latency_ms": 50.0},
+            end_reason="landed",
+            replay_ok=True,
+            passed=True,
+        ),
+    ]
+    path = tmp_path / "results.csv"
+    write_results_csv(path, plan, rows)
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        table = list(reader)
+    assert reader.fieldnames == [
+        "case",
+        "scenario",
+        "seed",
+        "mass",
+        "camera_fps",
+        "camera_latency_ms",
+        "camera_timing",
+        "end_reason",
+        "replay_ok",
+        "passed",
+        "final_state",
+        "miss_m",
+        "error",
+    ]
+    assert table[0]["case"] == "nominal"
+    assert table[0]["camera_fps"] == ""
+    assert table[0]["camera_latency_ms"] == ""
+    assert table[1]["case"] == "grid-001"
+    assert table[1]["camera_fps"] == "30.0"
+    assert table[1]["camera_latency_ms"] == "50.0"
