@@ -17,6 +17,7 @@ import json
 import math
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -59,6 +60,7 @@ from skyweave2.drone.harness.seeds import (
 )
 from skyweave2.drone.harness.targets import (
     CrossingBird,
+    FreeBalloon,
     SlowKite,
     StaticBalloon,
     ThrownPlane,
@@ -132,6 +134,79 @@ def test_s_kite_reversal_at_known_times() -> None:
         start_ned=(30.0, -5.0, -15.0), velocity_ned=(0.0, 1.0, 0.0), t_reverse_ms=10_000
     )
     assert np.allclose(instant.position(12_000), (30.0, 3.0, -15.0), atol=TOL)
+
+
+def test_sim_d16_free_balloon_drifts_with_the_air_and_rises_at_its_end_speed() -> None:
+    """SIM-D16: the end state. At the end speed the drag of a sphere equals the net
+    lift (hand numbers: d 0.28 m, A 0.061575 m^2, 0.5 rho Cd A = 0.017726; 0.09 N gives
+    2.2533 m/s up). Over the ground the balloon moves with the air. The start: from
+    rest, velocity 63.2 % of the end velocity after one time constant: 12.04 g (5 g plus
+    7.04 g of air that moves with it) / (0.017726 * 3.1623 m/s of wind) = 0.2148 s. A
+    heavier-than-air balloon sinks and is gone at the ground. Position is continuous at
+    the release."""
+    wind = (3.0, -1.0, 0.0)
+    b = FreeBalloon(release_ned=(10.0, 5.0, -8.0), t_release_ms=2000, wind_ned=wind)
+    assert b.rise_mps == pytest.approx(2.2533, abs=1e-4)
+    assert b.response_s == pytest.approx(0.2148, abs=1e-4)
+    # With no wind the rise sets the time constant: 12.04 g / (0.017726 * 2.2533) = 0.3014 s.
+    assert FreeBalloon(release_ned=(0.0, 0.0, -5.0)).response_s == pytest.approx(0.3014, abs=1e-4)
+    assert (b.width_m, b.height_m) == (0.28, 0.28)
+    drag = 0.5 * 1.225 * 0.47 * math.pi * 0.28**2 / 4.0 * b.rise_mps**2
+    assert drag == pytest.approx(0.09, rel=1e-12)
+    # Held before the release; continuous at it.
+    assert np.array_equal(b.position(0), (10.0, 5.0, -8.0)) and b.present(0)
+    assert np.allclose(b.position(2001), (10.0, 5.0, -8.0), atol=1e-4)
+    # Late: the velocity is the wind plus the rise (NED: up is -D).
+    v_late = (b.position(12_000) - b.position(11_000)) / 1.0
+    assert np.allclose(v_late, (3.0, -1.0, -2.2533), atol=1e-4)
+    # Late: it trails a balloon that had the end velocity from the release by v_T * T.
+    ideal = np.array([10.0, 5.0, -8.0]) + b.end_velocity_ned * 10.0
+    assert np.allclose(ideal - b.position(12_000), b.end_velocity_ned * b.response_s, atol=1e-6)
+    # One time constant after the release: 63.2 % of the end velocity (central difference).
+    t1 = 2000 + round(b.response_s * 1000)
+    v_1 = (b.position(t1 + 1) - b.position(t1 - 1)) / 0.002
+    assert np.allclose(v_1, (1.0 - math.exp(-1.0)) * b.end_velocity_ned, atol=5e-3)
+    # No lift: no rise; the start then takes its speed from the wind.
+    level = FreeBalloon(release_ned=(0.0, 0.0, -5.0), wind_ned=wind, net_lift_n=0.0)
+    assert level.rise_mps == 0.0
+    assert level.position(60_000)[2] == pytest.approx(-5.0, abs=1e-12)
+    # Heavier than air (-0.02 N): it sinks at 1.062 m/s and is gone at the ground.
+    heavy = FreeBalloon(release_ned=(0.0, 0.0, -5.0), net_lift_n=-0.02)
+    assert heavy.rise_mps == pytest.approx(-1.0622, abs=1e-4)
+    assert heavy.present(4000) and not heavy.present(6000)
+    with pytest.raises(ValueError, match="diameter_m"):
+        FreeBalloon(release_ned=(0.0, 0.0, -5.0), diameter_m=0.0)
+
+
+def test_sim_f30_the_tmotor_table_gives_one_thrust_coefficient() -> None:
+    """SIM-F30: the maker's table for the Velox V2207 V2 KV1750 at 6S, as saved in
+    ``configs/``. Four propellers with eleven rows each. For T5143S, thrust / speed^2 is
+    one number within 2 % over the whole table (1.404e-6 N s^2/rad^2), which is what a
+    static propeller does, so the rows are consistent with each other. With it, the
+    0.64 kg vehicle of V-F6 has a thrust-to-weight ratio of 9.4 (V-F6 says 8 to 10) and
+    hovers at about 10,100 RPM, which is below the table's lowest row. SIM-F32: with the
+    94 g of parts of SIM-D17 the ratio is 9.7 on the CAD mass and 8.2 on 0.64 kg."""
+    path = Path(__file__).resolve().parents[2] / "configs" / "tmotor_v2207_v2_kv1750_6s.csv"
+    lines = [x for x in path.read_text().splitlines() if x and not x.startswith("#")]
+    assert lines[0] == (
+        "propeller,throttle_pct,thrust_g,voltage_v,current_a,rpm,power_w,efficiency_g_per_w"
+    )
+    rows = [x.split(",") for x in lines[1:]]
+    assert [sum(r[0] == p for r in rows) for p in ("T5143S", "T5146", "T5147", "T5150")] == [11] * 4
+    t5143 = np.array([[float(x) for x in r[1:]] for r in rows if r[0] == "T5143S"])
+    assert list(t5143[:, 0]) == list(range(50, 101, 5))
+    thrust_n = t5143[:, 1] * 9.80665e-3
+    omega = t5143[:, 4] * 2.0 * math.pi / 60.0
+    k_each = thrust_n / omega**2
+    k_fit = float(np.sum(thrust_n * omega**2) / np.sum(omega**4))
+    assert k_fit == pytest.approx(1.404e-6, rel=1e-3)
+    assert np.all(np.abs(k_each / k_fit - 1.0) < 0.02)
+    weight_n = 0.64 * 9.80665
+    assert 4.0 * thrust_n[-1] / weight_n == pytest.approx(9.42, abs=0.01)
+    hover_rpm = math.sqrt(weight_n / 4.0 / k_fit) * 60.0 / (2.0 * math.pi)
+    assert hover_rpm == pytest.approx(10_095, abs=5) and hover_rpm < t5143[0, 4]
+    for mass_kg, ratio in ((0.527 + 0.094, 9.7), (0.64 + 0.094, 8.2)):
+        assert 4.0 * thrust_n[-1] / (mass_kg * 9.80665) == pytest.approx(ratio, abs=0.05)
 
 
 def test_s_thrown_plane_ballistic_and_drag() -> None:

@@ -1,0 +1,981 @@
+"""Deterministic fullsim assumption sweeps ([X12], Provisional; finding SIM-F48).
+
+The sweep varies one axis at a time, the alternative camera timings, and then
+seeded random cases drawn inside all numeric ranges at once. Probe seeds are
+used exclusively; a sweep is a development result, never a gate run.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import itertools
+import math
+import multiprocessing
+import subprocess
+import traceback
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
+from skyweave2.drone.harness.batch import plan_seeds, versions
+from skyweave2.drone.harness.camera_sim import BENCH_TIMING_20261221
+from skyweave2.drone.harness.environment import Wind as HarnessWind
+from skyweave2.drone.harness.scorecard import END_LANDED, p95
+from skyweave2.drone.harness.seeds import ALL_SCENARIOS, SeedSet
+from skyweave2.drone.harness.sitl_loop import RunSpec
+from skyweave2.drone.packets import canonical_json
+from skyweave2.drone.sitl import SitlError, SitlPaths, free_instance
+
+SCHEMA = "skyweave.fullsim.sweep/1"
+
+_SCALE_FIELDS = (
+    "mass",
+    "inertia",
+    "thrust",
+    "torque",
+    "motor_lag",
+    "body_drag",
+    "rotor_drag",
+)
+_COM_FIELDS = {
+    "com_offset_x_m": 0,
+    "com_offset_y_m": 1,
+    "com_offset_z_m": 2,
+}
+NUMERIC_AXES = _SCALE_FIELDS + tuple(_COM_FIELDS) + ("wind_mps",)
+CAMERA_AXES = ("camera_fps", "camera_latency_ms")
+GRID_AXES = NUMERIC_AXES + CAMERA_AXES
+MAX_GRID_CASES = 256
+
+# Provisional: the sweep assumes gusts are 10 % of steady wind and settle in 2 s.
+WIND_GUST_FRACTION = 0.10
+WIND_CHANGE_TIME_S = 2.0
+
+_RANDOM_CASE_STREAM = 0x53574545  # fixed stream tag for random cases
+_WIND_DIRECTION_STREAM = 0x57444952  # fixed stream tag for seeded wind direction
+_RETRYABLE = ("error: SitlError", "error: StartupError")
+
+CSV_COLUMNS = (
+    "case",
+    "scenario",
+    "seed",
+)
+CSV_TAIL_COLUMNS = (
+    "camera_timing",
+    "end_reason",
+    "replay_ok",
+    "passed",
+    "final_state",
+    "miss_m",
+    "closest_approach_m",
+    "error",
+)
+
+_WORKER_INSTANCE: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AxisSpec:
+    """One numeric sweep axis and its provenance."""
+
+    name: str
+    low: float
+    high: float
+    scale: str
+    label: str
+    source: str
+
+    def to_obj(self) -> dict[str, Any]:
+        return {
+            "low": float(self.low),
+            "high": float(self.high),
+            "scale": self.scale,
+            "label": self.label,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class GridSpec:
+    """The camera/vehicle grid and its provenance, in file order."""
+
+    label: str
+    source: str
+    values: tuple[tuple[str, tuple[float, ...]], ...]
+
+    def to_obj(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "source": self.source,
+            "values": {
+                name: [float(value) for value in values]
+                for name, values in self.values
+            },
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class SweepPlan:
+    """A checked sweep plan. ``axes`` and ``camera_timing`` preserve file order."""
+
+    schema: str
+    name: str
+    vehicle: str
+    law: str
+    scenarios: tuple[str, ...]
+    seeds_per_case: int
+    random_cases: int
+    axes: tuple[AxisSpec, ...]
+    camera_timing: tuple[str | None, ...]
+    grid: GridSpec | None = None
+
+    def to_obj(self) -> dict[str, Any]:
+        out = {
+            "schema": self.schema,
+            "name": self.name,
+            "vehicle": self.vehicle,
+            "law": self.law,
+            "scenarios": list(self.scenarios),
+            "seeds_per_case": self.seeds_per_case,
+            "random_cases": self.random_cases,
+            "axes": {axis.name: axis.to_obj() for axis in self.axes},
+            "camera_timing": list(self.camera_timing),
+        }
+        if self.grid is not None:
+            out["grid"] = self.grid.to_obj()
+        return out
+
+
+@dataclass(frozen=True, kw_only=True)
+class Case:
+    """One sweep case: its numeric axis values, camera timing and vehicle."""
+
+    name: str
+    values: Mapping[str, float | None]
+    camera_timing: str | None
+    vehicle: str
+
+    @property
+    def axis_values(self) -> Mapping[str, float | None]:
+        return self.values
+
+    def plant_spec(self, seed: int) -> PlantSpec:
+        """Build the plant for a run seed; wind direction is drawn from that seed."""
+        scales = {}
+        for name in _SCALE_FIELDS:
+            value = self.values.get(name)
+            scales[name] = 1.0 if value is None else float(value)
+        offset = [0.0, 0.0, 0.0]
+        for name, index in _COM_FIELDS.items():
+            value = self.values.get(name)
+            offset[index] = 0.0 if value is None else float(value)
+
+        wind_mps = self.values.get("wind_mps")
+        replace_wind = "wind_mps" in self.values and wind_mps is not None
+        wind: HarnessWind | None = None
+        if replace_wind:
+            speed = float(wind_mps)
+            if not math.isfinite(speed) or speed < 0.0:
+                raise ValueError(f"wind_mps must be finite and >= 0, got {speed!r}")
+            if speed > 0.0:
+                rng = np.random.default_rng([_uint32(seed), _WIND_DIRECTION_STREAM])
+                from_deg = float(rng.uniform(0.0, 360.0))
+                wind = HarnessWind(
+                    speed_mps=speed,
+                    from_deg=from_deg,
+                    turbulence_mps=speed * WIND_GUST_FRACTION,
+                    change_tc_s=WIND_CHANGE_TIME_S,
+                )
+
+        camera_fps = self.values.get("camera_fps")
+        camera_latency_ms = self.values.get("camera_latency_ms")
+        return PlantSpec(
+            vehicle=self.vehicle,
+            variation=Variation(
+                **scales,
+                com_offset_m=(offset[0], offset[1], offset[2]),
+            ),
+            camera_timing=self.camera_timing,
+            camera_fps=None if camera_fps is None else float(camera_fps),
+            camera_latency_ms=(
+                None if camera_latency_ms is None else float(camera_latency_ms)
+            ),
+            wind=wind,
+            replace_wind=replace_wind,
+        )
+
+    def to_obj(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "values": {
+                name: None if value is None else float(value)
+                for name, value in self.values.items()
+            },
+            "camera_timing": self.camera_timing,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunRow:
+    """One result row used by the CSV and summary writers."""
+
+    case: str
+    scenario: str
+    seed: int
+    values: Mapping[str, float | None] = field(default_factory=dict)
+    camera_timing: str | None = None
+    end_reason: str = ""
+    replay_ok: bool = False
+    passed: bool = False
+    final_state: str | None = None
+    miss_m: float | None = None
+    closest_approach_m: float | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Task:
+    index: int
+    case: Case
+    scenario: str
+    seed: int
+    spec: RunSpec
+    plant: PlantSpec
+
+
+def _finite_number(value: Any, where: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{where} must be a finite number, got {value!r}")
+    return float(value)
+
+
+def _nonnegative_int(value: Any, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{where} must be an int >= 0, got {value!r}")
+    return value
+
+
+def _uint32(value: Any, where: str = "seed") -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**32:
+        raise ValueError(f"{where} must be a 32-bit unsigned int, got {value!r}")
+    return value
+
+
+def _required_string(doc: Mapping[str, Any], key: str) -> str:
+    value = doc[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a non-empty string")
+    return value
+
+
+def _label_source(raw: Mapping[str, Any], where: str) -> tuple[str, str]:
+    label = raw["label"]
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"{where}: label must be a non-empty string")
+    source = raw["source"]
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError(f"{where}: source must be a non-empty string")
+    return label, source
+
+
+def _axis_spec(name: Any, raw: Any) -> AxisSpec:
+    if not isinstance(name, str) or name not in NUMERIC_AXES:
+        raise ValueError(f"unknown axis name {name!r}; allowed: {', '.join(NUMERIC_AXES)}")
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"axis {name!r} must be a mapping")
+    expected = {"low", "high", "scale", "label", "source"}
+    unknown = set(raw) - expected
+    missing = expected - set(raw)
+    if unknown or missing:
+        raise ValueError(
+            f"axis {name!r}: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}"
+        )
+    low = _finite_number(raw["low"], f"axis {name!r} low")
+    high = _finite_number(raw["high"], f"axis {name!r} high")
+    if low >= high:
+        raise ValueError(f"axis {name!r}: low must be below high, got {low:g} >= {high:g}")
+    scale = raw["scale"]
+    if scale not in ("linear", "log"):
+        raise ValueError(f"axis {name!r}: scale must be 'linear' or 'log', got {scale!r}")
+    if scale == "log" and low <= 0.0:
+        raise ValueError(f"axis {name!r}: a log axis needs low > 0")
+    if name in _SCALE_FIELDS and low <= 0.0:
+        raise ValueError(f"axis {name!r}: a scale factor must be > 0")
+    if name == "wind_mps" and (low < 0.0 or high >= 30.0):
+        raise ValueError(f"axis {name!r}: wind range must lie in [0, 30) m/s")
+    label, source = _label_source(raw, f"axis {name!r}")
+    return AxisSpec(
+        name=name,
+        low=low,
+        high=high,
+        scale=scale,
+        label=label,
+        source=source,
+    )
+
+
+def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
+    if not isinstance(raw, Mapping):
+        raise ValueError("grid must be a mapping")
+    expected = {"label", "source", "values"}
+    unknown = set(raw) - expected
+    missing = expected - set(raw)
+    if unknown or missing:
+        raise ValueError(
+            f"grid: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}"
+        )
+    label, source = _label_source(raw, "grid")
+    raw_values = raw["values"]
+    if not isinstance(raw_values, Mapping) or not raw_values:
+        raise ValueError("grid values must be a non-empty mapping")
+
+    parsed: list[tuple[str, tuple[float, ...]]] = []
+    for name, raw_list in raw_values.items():
+        if not isinstance(name, str) or name not in GRID_AXES:
+            raise ValueError(
+                f"unknown grid axis name {name!r}; allowed: {', '.join(GRID_AXES)}"
+            )
+        if name in axis_names:
+            raise ValueError(f"grid axis {name!r} may not also appear in axes")
+        if not isinstance(raw_list, list) or not raw_list:
+            raise ValueError(f"grid axis {name!r} values must be a non-empty list")
+        values: list[float] = []
+        seen: set[float] = set()
+        for raw_value in raw_list:
+            if (
+                isinstance(raw_value, bool)
+                or not isinstance(raw_value, (int, float))
+                or not math.isfinite(raw_value)
+            ):
+                raise ValueError(
+                    f"grid axis {name!r} value must be a finite number, "
+                    f"got {raw_value!r}"
+                )
+            value = float(raw_value)
+            if name == "camera_fps" and value <= 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be > 0, got {raw_value!r}"
+                )
+            if name == "camera_latency_ms" and value < 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
+                )
+            if name in _SCALE_FIELDS and value <= 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be > 0, got {raw_value!r}"
+                )
+            if name == "wind_mps" and (value < 0.0 or value >= 30.0):
+                raise ValueError(
+                    f"grid axis {name!r} value must lie in [0, 30) m/s, "
+                    f"got {raw_value!r}"
+                )
+            if value in seen:
+                raise ValueError(
+                    f"grid axis {name!r} has duplicate value {raw_value!r}"
+                )
+            seen.add(value)
+            values.append(value)
+        parsed.append((name, tuple(values)))
+    product = math.prod(len(values) for _, values in parsed)
+    if product > MAX_GRID_CASES:
+        raise ValueError(
+            f"grid case product {product} exceeds the maximum of {MAX_GRID_CASES}"
+        )
+    return GridSpec(label=label, source=source, values=tuple(parsed))
+
+
+def plan_from_obj(doc: Any) -> SweepPlan:
+    """Check a parsed plan and build :class:`SweepPlan`."""
+    if not isinstance(doc, Mapping):
+        raise ValueError("a sweep plan must be a mapping")
+    required = {
+        "schema",
+        "name",
+        "vehicle",
+        "law",
+        "scenarios",
+        "seeds_per_case",
+        "random_cases",
+        "axes",
+        "camera_timing",
+    }
+    expected = required | {"grid"}
+    unknown = set(doc) - expected
+    missing = required - set(doc)
+    if unknown or missing:
+        raise ValueError(
+            f"sweep plan: missing keys {sorted(missing)}, unknown keys {sorted(unknown)}"
+        )
+    if doc["schema"] != SCHEMA:
+        raise ValueError(f"schema must be {SCHEMA!r}, got {doc['schema']!r}")
+    name = _required_string(doc, "name")
+    vehicle = _required_string(doc, "vehicle")
+    law = _required_string(doc, "law")
+
+    raw_scenarios = doc["scenarios"]
+    if not isinstance(raw_scenarios, list) or not raw_scenarios:
+        raise ValueError("scenarios must be a non-empty list")
+    scenarios: list[str] = []
+    for scenario in raw_scenarios:
+        if not isinstance(scenario, str):
+            raise ValueError(f"scenario must be a string, got {scenario!r}")
+        if scenario not in ALL_SCENARIOS:
+            raise ValueError(
+                f"unknown scenario {scenario!r}; known: {', '.join(ALL_SCENARIOS)}"
+            )
+        if scenario in scenarios:
+            raise ValueError(f"duplicate scenario {scenario!r}")
+        scenarios.append(scenario)
+
+    seeds_per_case = _nonnegative_int(doc["seeds_per_case"], "seeds_per_case")
+    random_cases = _nonnegative_int(doc["random_cases"], "random_cases")
+
+    raw_axes = doc["axes"]
+    if not isinstance(raw_axes, Mapping):
+        raise ValueError("axes must be a mapping")
+    axes = tuple(_axis_spec(axis_name, raw) for axis_name, raw in raw_axes.items())
+    grid = (
+        _grid_spec(doc["grid"], {axis.name for axis in axes})
+        if "grid" in doc
+        else None
+    )
+    if random_cases > 0 and not axes:
+        raise ValueError("random_cases > 0 requires a non-empty axes mapping")
+
+    raw_camera = doc["camera_timing"]
+    if not isinstance(raw_camera, list) or not raw_camera:
+        raise ValueError("camera_timing must be a non-empty list")
+    camera_timing: list[str | None] = []
+    for entry in raw_camera:
+        if entry is not None and (
+            not isinstance(entry, str) or entry not in BENCH_TIMING_20261221
+        ):
+            raise ValueError(
+                f"unknown camera timing {entry!r}; known: null, "
+                + ", ".join(sorted(BENCH_TIMING_20261221))
+            )
+        if entry in camera_timing:
+            raise ValueError(f"duplicate camera timing {entry!r}")
+        camera_timing.append(entry)
+
+    return SweepPlan(
+        schema=SCHEMA,
+        name=name,
+        vehicle=vehicle,
+        law=law,
+        scenarios=tuple(scenarios),
+        seeds_per_case=seeds_per_case,
+        random_cases=random_cases,
+        axes=axes,
+        camera_timing=tuple(camera_timing),
+        grid=grid,
+    )
+
+
+def load_plan(path: str | Path) -> SweepPlan:
+    """Load and check a YAML sweep plan."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid YAML: {exc}") from exc
+    return plan_from_obj(raw)
+
+
+def _base_values(plan: SweepPlan) -> dict[str, float | None]:
+    values: dict[str, float | None] = {}
+    for axis in plan.axes:
+        if axis.name == "wind_mps":
+            values[axis.name] = None
+        elif axis.name in _COM_FIELDS:
+            values[axis.name] = 0.0
+        else:
+            values[axis.name] = 1.0
+    if plan.grid is not None:
+        for name, _ in plan.grid.values:
+            values.setdefault(name, None)
+    return values
+
+
+def _camera_case_name(timing: str | None) -> str:
+    return f"camera-{timing if timing is not None else 'world'}"
+
+
+def _case_names(plan: SweepPlan) -> list[str]:
+    names = ["nominal"]
+    for axis in plan.axes:
+        names.extend((f"{axis.name}-low", f"{axis.name}-high"))
+    names.extend(_camera_case_name(timing) for timing in plan.camera_timing[1:])
+    if plan.grid is not None:
+        product = math.prod(len(values) for _, values in plan.grid.values)
+        names.extend(f"grid-{index:03d}" for index in range(1, product + 1))
+    names.extend(f"random-{index:03d}" for index in range(1, plan.random_cases + 1))
+    return names
+
+
+def cases(plan: SweepPlan, seed: int) -> list[Case]:
+    """Build the ordered cases for ``plan`` and a sweep seed."""
+    seed = _uint32(seed)
+    base = _base_values(plan)
+    first_camera = plan.camera_timing[0]
+    out = [
+        Case(
+            name="nominal",
+            values=dict(base),
+            camera_timing=first_camera,
+            vehicle=plan.vehicle,
+        )
+    ]
+    for axis in plan.axes:
+        for bound, value in (("low", axis.low), ("high", axis.high)):
+            values = dict(base)
+            values[axis.name] = value
+            out.append(
+                Case(
+                    name=f"{axis.name}-{bound}",
+                    values=values,
+                    camera_timing=first_camera,
+                    vehicle=plan.vehicle,
+                )
+            )
+    for timing in plan.camera_timing[1:]:
+        out.append(
+            Case(
+                name=_camera_case_name(timing),
+                values=dict(base),
+                camera_timing=timing,
+                vehicle=plan.vehicle,
+            )
+        )
+    if plan.grid is not None:
+        value_lists = [values for _, values in plan.grid.values]
+        for index, combination in enumerate(
+            itertools.product(*value_lists), start=1
+        ):
+            values = dict(base)
+            for (name, _), value in zip(plan.grid.values, combination, strict=True):
+                values[name] = value
+            out.append(
+                Case(
+                    name=f"grid-{index:03d}",
+                    values=values,
+                    camera_timing=first_camera,
+                    vehicle=plan.vehicle,
+                )
+            )
+
+    rng = np.random.default_rng([seed, _RANDOM_CASE_STREAM])
+    for index in range(1, plan.random_cases + 1):
+        values: dict[str, float | None] = {}
+        for axis in plan.axes:
+            if axis.scale == "linear":
+                value = float(rng.uniform(axis.low, axis.high))
+            else:
+                value = float(
+                    math.exp(rng.uniform(math.log(axis.low), math.log(axis.high)))
+                )
+            values[axis.name] = value
+        timing = plan.camera_timing[int(rng.integers(0, len(plan.camera_timing)))]
+        out.append(
+            Case(
+                name=f"random-{index:03d}",
+                values=values,
+                camera_timing=timing,
+                vehicle=plan.vehicle,
+            )
+        )
+    return out
+
+
+def plan_id(
+    plan: SweepPlan,
+    seed: int,
+    versions: Mapping[str, str],
+    git_revision: str,
+) -> str:
+    """SHA-256 over canonical plan, seed, versions and git revision."""
+    material = {
+        "plan": plan.to_obj(),
+        "seed": _uint32(seed),
+        "versions": dict(versions),
+        "git_revision": git_revision,
+    }
+    return hashlib.sha256(canonical_json(material)).hexdigest()
+
+
+def git_revision(repo_root: str | Path | None = None) -> str:
+    """Current git revision, or ``"unknown"`` when git cannot provide one."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root) if repo_root is not None else None,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    revision = result.stdout.strip()
+    return revision or "unknown"
+
+
+def _miss_m(card: Mapping[str, Any]) -> float | None:
+    metrics = card.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    commit = metrics.get("commit_plane_miss")
+    if not isinstance(commit, Mapping):
+        return None
+    value = commit.get("miss_m")
+    return None if value is None else float(value)
+
+
+def _closest_approach_m(card: Mapping[str, Any]) -> float | None:
+    metrics = card.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    commit = metrics.get("commit_plane_miss")
+    if not isinstance(commit, Mapping):
+        return None
+    value = commit.get("closest_approach_m")
+    return None if value is None else float(value)
+
+
+def _row_from_result(task: _Task, result: Any) -> RunRow:
+    card = result.scorecard
+    return RunRow(
+        case=task.case.name,
+        scenario=task.scenario,
+        seed=task.seed,
+        values=dict(task.case.values),
+        camera_timing=task.case.camera_timing,
+        end_reason=result.end_reason,
+        replay_ok=bool(result.replay_ok),
+        passed=bool(card["passed"]),
+        final_state=card.get("final_state"),
+        miss_m=_miss_m(card),
+        closest_approach_m=_closest_approach_m(card),
+        error=None,
+    )
+
+
+def _error_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _write_error(path: Path, exc: BaseException) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        (path / "error.txt").write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) -> RunRow:
+    if write_error:
+        _write_error(task.spec.out_dir, exc)
+    reason = f"error: {_error_text(exc)}"
+    return RunRow(
+        case=task.case.name,
+        scenario=task.scenario,
+        seed=task.seed,
+        values=dict(task.case.values),
+        camera_timing=task.case.camera_timing,
+        end_reason=reason,
+        replay_ok=False,
+        passed=False,
+        final_state=None,
+        miss_m=None,
+        closest_approach_m=None,
+        error=_error_text(exc),
+    )
+
+
+def _init_worker(counter: Any, instance_base: int) -> None:
+    global _WORKER_INSTANCE
+    with counter.get_lock():
+        slot = counter.value
+        counter.value += 1
+    _WORKER_INSTANCE = instance_base + slot
+
+
+def _instance_free(instance: int) -> bool:
+    try:
+        return free_instance(start=instance, stop=instance + 1) == instance
+    except SitlError:
+        return False
+
+
+def _run_task(task: _Task, fallback_start: int) -> RunRow:
+    attempts = 0
+    while True:
+        attempts += 1
+        instance = _WORKER_INSTANCE if _WORKER_INSTANCE is not None else task.spec.instance
+        if not _instance_free(instance):
+            instance = free_instance(start=fallback_start, stop=fallback_start + 40)
+        spec = replace(task.spec, instance=instance)
+        try:
+            result = run_fullsim(spec, task.plant)
+        except Exception as exc:  # noqa: BLE001 - a raised run is one failed row
+            return _failed_row(task, exc)
+        if attempts < 2 and result.end_reason.startswith(_RETRYABLE):
+            continue
+        return _row_from_result(task, result)
+
+
+def _ordered_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> list[RunRow]:
+    case_order = {name: index for index, name in enumerate(_case_names(plan))}
+    return sorted(
+        rows,
+        key=lambda row: (
+            case_order.get(row.case, len(case_order)),
+            row.scenario,
+            row.seed,
+        ),
+    )
+
+
+def _csv_value(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value
+
+
+def write_results_csv(
+    path: str | Path,
+    plan: SweepPlan,
+    rows: Sequence[RunRow],
+) -> None:
+    """Write one deterministically ordered row per run."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    axis_names = [axis.name for axis in plan.axes]
+    grid_names = (
+        []
+        if plan.grid is None
+        else [name for name, _ in plan.grid.values if name not in axis_names]
+    )
+    value_names = [*axis_names, *grid_names]
+    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS)
+    with target.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        for row in _ordered_rows(plan, rows):
+            record = {
+                "case": row.case,
+                "scenario": row.scenario,
+                "seed": row.seed,
+                "camera_timing": _csv_value(row.camera_timing),
+                "end_reason": row.end_reason,
+                "replay_ok": _csv_value(row.replay_ok),
+                "passed": _csv_value(row.passed),
+                "final_state": _csv_value(row.final_state),
+                "miss_m": _csv_value(row.miss_m),
+                "closest_approach_m": _csv_value(row.closest_approach_m),
+                "error": _csv_value(row.error),
+            }
+            for name in value_names:
+                record[name] = _csv_value(row.values.get(name))
+            writer.writerow(record)
+
+
+def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
+    """Summarize a row group.
+
+    ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
+    ``no_miss`` counts the rest.
+    """
+    misses = [row.miss_m for row in rows if row.miss_m is not None]
+    closest = [
+        row.closest_approach_m
+        for row in rows
+        if row.closest_approach_m is not None
+    ]
+    return {
+        "runs": len(rows),
+        "passed": sum(1 for row in rows if row.passed),
+        "landed": sum(1 for row in rows if row.end_reason == END_LANDED),
+        "miss_p95_m": p95(misses) if misses else None,
+        "miss_max_m": max(misses) if misses else None,
+        "no_miss": sum(1 for row in rows if row.miss_m is None),
+        "no_crossing": sum(
+            1
+            for row in rows
+            if row.miss_m is None and row.closest_approach_m is not None
+        ),
+        "closest_max_m": max(closest) if closest else None,
+    }
+
+
+def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
+    """Summarize rows per case and scenario, then overall.
+
+    ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
+    ``no_miss`` counts the rest. ``no_crossing`` counts rows with no miss and
+    a recorded closest approach, and ``closest_max_m`` is the largest recorded
+    closest approach when one exists.
+    """
+    ordered = _ordered_rows(plan, rows)
+    by_case: dict[str, dict[str, dict[str, int | float | None]]] = {}
+    for case_name in _case_names(plan):
+        by_case[case_name] = {}
+        for scenario in plan.scenarios:
+            group = [
+                row
+                for row in ordered
+                if row.case == case_name and row.scenario == scenario
+            ]
+            by_case[case_name][scenario] = _stats(group)
+    return {"cases": by_case, "overall": _stats(ordered)}
+
+
+def write_summary(
+    path: str | Path,
+    plan: SweepPlan,
+    rows: Sequence[RunRow],
+) -> dict[str, Any]:
+    """Write and return the deterministic summary object."""
+    summary = summarize_rows(plan, rows)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(canonical_json(summary) + b"\n")
+    return summary
+
+
+def all_runs_normal(results_csv: str | Path) -> bool:
+    """True when every CSV row landed and replayed exactly."""
+    with open(results_csv, encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    return all(
+        row["end_reason"] == END_LANDED and row["replay_ok"] == "true"
+        for row in rows
+    )
+
+
+def run_sweep(
+    plan: SweepPlan,
+    *,
+    seed: int,
+    out: str | Path,
+    jobs: int,
+    speedup: float,
+    sitl_paths: SitlPaths,
+    instance_base: int,
+) -> dict[str, Any]:
+    """Run every case, scenario and probe seed and write the three sweep files."""
+    seed = _uint32(seed)
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
+        raise ValueError(f"jobs must be an int >= 1, got {jobs!r}")
+    speedup = _finite_number(speedup, "speedup")
+    if speedup <= 0.0:
+        raise ValueError(f"speedup must be > 0, got {speedup!r}")
+    instance_base = _nonnegative_int(instance_base, "instance_base")
+
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run_versions = versions()
+    revision = git_revision(Path(__file__).resolve().parent)
+    case_list = cases(plan, seed)
+    sweep_doc = {
+        "plan": plan.to_obj(),
+        "seed": seed,
+        "plan_id": plan_id(plan, seed, run_versions, revision),
+        "versions": run_versions,
+        "cases": [case.to_obj() for case in case_list],
+    }
+    (out_dir / "sweep.json").write_bytes(canonical_json(sweep_doc) + b"\n")
+
+    tasks: list[_Task] = []
+    for case in case_list:
+        for scenario in plan.scenarios:
+            probe = sorted(plan_seeds(scenario, SeedSet.PROBE, None, plan.seeds_per_case))
+            for probe_seed in probe:
+                spec = RunSpec(
+                    scenario=scenario,
+                    seed=probe_seed,
+                    seed_set=SeedSet.PROBE,
+                    law=plan.law,
+                    speedup=speedup,
+                    jobs=jobs,
+                    instance=instance_base,
+                    out_dir=out_dir / case.name / scenario / str(probe_seed),
+                    sitl_paths=sitl_paths,
+                    versions=run_versions,
+                )
+                tasks.append(
+                    _Task(
+                        index=len(tasks),
+                        case=case,
+                        scenario=scenario,
+                        seed=probe_seed,
+                        spec=spec,
+                        plant=case.plant_spec(probe_seed),
+                    )
+                )
+
+    rows: list[RunRow] | None = None
+    if tasks:
+        rows = []
+        ctx = multiprocessing.get_context("spawn")
+        counter = ctx.Value("i", 0)
+        fallback = instance_base + jobs + 10
+        with ProcessPoolExecutor(
+            max_workers=jobs,
+            mp_context=ctx,
+            initializer=_init_worker,
+            initargs=(counter, instance_base),
+        ) as pool:
+            futures = {
+                pool.submit(_run_task, task, fallback): task for task in tasks
+            }
+            for future in as_completed(futures):
+                task = futures[future]
+                try:
+                    rows.append(future.result())
+                except Exception as exc:  # noqa: BLE001 - keep the remaining runs
+                    rows.append(_failed_row(task, exc))
+    if rows is None:
+        rows = []
+
+    ordered = _ordered_rows(plan, rows)
+    write_results_csv(out_dir / "results.csv", plan, ordered)
+    return write_summary(out_dir / "summary.json", plan, ordered)
+
+
+__all__ = [
+    "CAMERA_AXES",
+    "GRID_AXES",
+    "NUMERIC_AXES",
+    "WIND_CHANGE_TIME_S",
+    "WIND_GUST_FRACTION",
+    "AxisSpec",
+    "Case",
+    "GridSpec",
+    "RunRow",
+    "SweepPlan",
+    "all_runs_normal",
+    "cases",
+    "git_revision",
+    "load_plan",
+    "plan_from_obj",
+    "plan_id",
+    "run_sweep",
+    "summarize_rows",
+    "write_results_csv",
+    "write_summary",
+]

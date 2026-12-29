@@ -25,6 +25,9 @@ drone work, read these instead of the detection list:
 5. `v2/docs/DRONE_BENCH_RUNBOOK.md`: the bench session with the real
    hardware, propellers off.
 
+Work on the Isaac Sim simulator (`v2/src/skyweave2/drone/fullsim/`), for
+example on a rented GPU machine, starts from `v2/docs/ISAAC_SIM_HANDOFF.md`.
+
 A bench session with the hardware (the FC over USB, the Cubie over SSH,
 the Pocket radio) starts from the bench runbook. Read its safety rules
 first. Every action that moves a motor, writes to the FC or flashes a

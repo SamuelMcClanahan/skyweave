@@ -30,9 +30,12 @@ from skyweave2.drone.core import miss_vectors_from_recording
 from skyweave2.drone.fc_link import FcLink
 from skyweave2.drone.harness.batch import DEFAULT_SPEEDUP, plan_seeds
 from skyweave2.drone.harness.camera_sim import (
+    BENCH_TIMING_20261221,
     PROVISIONAL_NOISE,
+    CameraSimConfig,
     Pose,
     SyntheticCamera,
+    with_bench_timing,
 )
 from skyweave2.drone.harness.environment import CONE_X, PLUS, Wind, sitl_params
 from skyweave2.drone.harness.probes import ScriptedThrow
@@ -48,7 +51,7 @@ from skyweave2.drone.harness.seeds import (
     seed_for,
 )
 from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunSpec, run_one
-from skyweave2.drone.harness.targets import StaticBalloon
+from skyweave2.drone.harness.targets import CrossingBird, StaticBalloon
 from skyweave2.drone.packets import (
     Event,
     MissionState,
@@ -228,6 +231,87 @@ def test_s11_latency_jitter_keeps_frame_order() -> None:
     assert 0.0 <= min(extra) and max(extra) <= 40.0 and 5.0 < sum(extra) / len(extra) < 15.0
     off = SyntheticCamera(PROVISIONAL_NOISE, seed=3, t0_ms=500)
     assert all(off.deliver_time_of(k) == off.deliver_time(off.capture_time(k)) for k in range(600))
+
+
+# ---------------------------------------------------------------------------
+# SIM-D16 the time-stamp error and the bench timing (findings SIM-F23, SIM-F26)
+# ---------------------------------------------------------------------------
+
+
+def test_sim_d16_the_stamp_is_late_and_the_truth_is_not() -> None:
+    """SIM-F26: percepd's ``t_cap`` is later than the instant the picture shows. The
+    packet and the truth's key carry the late stamp; the boxes are those of the capture
+    time. Shown with a target that moves 1 m/s across the view, at 4 frames per second
+    (a detector under load gives few): the box of frame k is the box that a camera with
+    no stamp error gives for frame k, value for value."""
+    scene = [
+        CrossingBird(
+            start_ned=(20.0, -8.0, -10.0), velocity_ned=(0.0, 1.0, 0.0), t0_ms=1000, name="t"
+        )
+    ]
+    base = replace(PROVISIONAL_NOISE, dropout_p=0.0, latency_ms=300.0, fps=4.0)
+    cfg = replace(base, stamp_late_ms=18.5, stamp_jitter_ms=75.0, stamp_jitter_max_ms=200.0)
+    late, exact = (SyntheticCamera(c, seed=4, t0_ms=1000) for c in (cfg, base))
+    lateness = []
+    last = -1
+    for k in range(90):
+        t_true = late.capture_time(k)
+        fr, ref = late.capture(k, HOVER, scene), exact.capture(k, HOVER, scene)
+        stamp = fr.packet.t_cap
+        assert (fr.t_true_ms, ref.t_true_ms, ref.packet.t_cap) == (t_true, t_true, t_true)
+        assert fr.truth.t_cap == stamp == late.stamp_time_of(k)
+        assert t_true + 19 <= stamp <= t_true + 219  # 18.5 ms, then at most 200 ms more
+        assert stamp > last and fr.t_deliver_ms >= stamp
+        last = stamp
+        assert fr.packet.boxes == ref.packet.boxes and fr.truth.objects == ref.truth.objects
+        assert fr.t_deliver_ms == ref.t_deliver_ms  # 300 ms is after every stamp here
+        lateness.append(stamp - t_true)
+    assert len(set(lateness)) > 20 and 50 < float(np.median(lateness)) < 95
+    # Discrimination: the box moves 12 px from frame to frame, so a box taken at the
+    # stamp (up to 0.2 m of target travel later) would not equal the reference above.
+    first, later = (late.capture(k, HOVER, scene).packet.boxes[0] for k in (0, 6))
+    assert later.x - first.x > 30.0
+
+
+def test_sim_d16_the_bench_timing_gives_the_recorded_delay() -> None:
+    """SIM-F23 (2): the delay that a recording holds is arrival minus stamp. With the
+    ``cubie_cpu_hot`` timing the camera gives the record's median (1366 ms) and 90 %
+    point (1623 ms) within 30 ms, one detection each 1.43 s, and a stamp that is 70 ms
+    late in the median. The noise and the mount error of the world stay."""
+    cfg = with_bench_timing(PROVISIONAL_NOISE, "cubie_cpu_hot")
+    assert (cfg.center_sigma_px, cfg.boresight_error_rad) == (
+        PROVISIONAL_NOISE.center_sigma_px,
+        PROVISIONAL_NOISE.boresight_error_rad,
+    )
+    cam = SyntheticCamera(cfg, seed=11, t0_ms=0)
+    n = 4000
+    stamps = np.array([cam.stamp_time_of(k) for k in range(n)])
+    arrive = np.array([cam.deliver_time_of(k) for k in range(n)])
+    true = np.array([cam.capture_time(k) for k in range(n)])
+    p10, p50, p90 = np.percentile(arrive - stamps, [10, 50, 90])
+    assert abs(p50 - 1366) < 30 and abs(p90 - 1623) < 30 and abs(p10 - 1274) < 60
+    assert 1428 <= np.median(np.diff(true)) <= 1429
+    assert 60 < np.median(stamps - true) < 80 and (stamps - true).max() <= 219
+    assert np.all(np.diff(arrive) >= 0) and np.all(np.diff(stamps) > 0)
+    with pytest.raises(ValueError, match="unknown bench timing"):
+        with_bench_timing(PROVISIONAL_NOISE, "npu")
+    assert sorted(BENCH_TIMING_20261221) == ["cubie_cpu_hot"]
+
+
+def test_sim_d16_the_stamp_error_is_off_unless_asked_for() -> None:
+    """With no stamp error a world's run-log object has no stamp field (an E1 world's
+    object is unchanged), and the stamp is the capture time. A stamp that could come
+    after the packet has left is refused."""
+    assert "stamp_late_ms" not in PROVISIONAL_NOISE.to_obj()
+    assert not PROVISIONAL_NOISE.stamp_error
+    on = replace(PROVISIONAL_NOISE, latency_ms=100.0, stamp_late_ms=20.4)
+    assert on.to_obj()["stamp_late_ms"] == 20.4 and on.stamp_late_max_ms == 20.4
+    cam = SyntheticCamera(on, seed=1, t0_ms=0)
+    assert [cam.stamp_time_of(k) - cam.capture_time(k) for k in range(5)] == [21] * 5
+    with pytest.raises(ValueError, match="after the packet leaves"):
+        replace(PROVISIONAL_NOISE, stamp_late_ms=20.0, stamp_jitter_ms=5.0)  # 220 > 27.3
+    with pytest.raises(ValueError, match="stamp_late_ms"):
+        CameraSimConfig(stamp_late_ms=-1.0)
 
 
 def _offline_loop(tmp_path: Path, scenario: str) -> ClosedLoop:

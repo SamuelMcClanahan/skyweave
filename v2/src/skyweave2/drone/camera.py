@@ -14,7 +14,8 @@ E2a4-D1). The de-rotation itself and everything that consumes it live in
 Mount and lens are a named config choice (V-D1, E2-D2). :data:`MOUNTS` names
 ``c3_forward`` (the E1 forward camera) and ``cone_up`` (the cone airframe's
 nose camera, looking up along the thrust axis). :data:`LENSES` names
-``e1_f1000`` (the E1 placeholder) and ``hfov100`` (the 100 deg lens, V-F1).
+``e1_f1000`` (the E1 placeholder), ``hfov100`` (the 100 deg lens, V-F1) and
+``cal_20261221`` (the real lens, SIM-F24).
 A named mount or lens fixes its numbers; any other name is a measured or
 custom one that carries its own.
 
@@ -80,11 +81,20 @@ MOUNTS: Mapping[str, Matrix3] = {
 LENSES: Mapping[str, tuple[float, float, float]] = {
     "e1_f1000": (1000.0, 959.5, 599.5),
     "hfov100": (806.0, 959.5, 599.5),
+    "cal_20261221": (1379.2, 1021.0, 627.6),
 }
-"""Named lenses as ``(f_px, cx, cy)`` (Provisional, uncalibrated, E1-F3).
-``hfov100`` is the 100 deg lens: ``960 / tan(50 deg)`` = 805.5, rounded to 806
-(V-F1, E2-D2). A named lens fixes ``f_px``, ``cx``, ``cy``; its distortion is
-separate config (V-D11)."""
+"""Named lenses as ``(f_px, cx, cy)``. ``e1_f1000`` and ``hfov100`` are
+Provisional and uncalibrated (E1-F3). ``hfov100`` is the 100 deg lens:
+``960 / tan(50 deg)`` = 805.5, rounded to 806 (V-F1, E2-D2). ``cal_20261221`` is
+the real camera's lens as the bench calibration of 2026-12-21 found it (finding
+SIM-F24, decision SIM-D13): 70.0 deg across, 47.0 deg up and down; it holds
+while nobody turns the lens. A named lens fixes ``f_px``, ``cx``, ``cy``; its
+distortion is separate config (V-D11)."""
+
+DIST_CAL_20261221: Dist5 = (-0.0218, -0.0360, 0.0, -0.0002, 0.0889)
+"""The distortion that the calibration of ``cal_20261221`` found with it
+(SIM-F24). The picture's left and right edges held few points, so it is an
+extension of the fit there."""
 
 DEFAULT_MOUNT = "c3_forward"
 DEFAULT_LENS = "e1_f1000"

@@ -13,6 +13,11 @@ Requires-Dist: protobuf>=5.27
 Provides-Extra: dev
 Requires-Dist: pytest>=8.0; extra == "dev"
 Requires-Dist: ruff>=0.4; extra == "dev"
+Requires-Dist: pymavlink>=2.4.50; extra == "dev"
+Provides-Extra: drone
+Requires-Dist: pymavlink>=2.4.50; extra == "drone"
+Provides-Extra: percepd
+Requires-Dist: onnxruntime>=1.17; extra == "percepd"
 Provides-Extra: proto
 Requires-Dist: grpcio-tools>=1.60; extra == "proto"
 

@@ -23,6 +23,7 @@ import pytest
 from skyweave2.contracts.camera import CameraModel as D0Camera
 from skyweave2.drone.camera import (
     CONE_UP_HFOV100,
+    DIST_CAL_20261221,
     LENSES,
     MOUNTS,
     CameraModel,
@@ -74,7 +75,8 @@ def test_c3_v_d1_named_mounts_and_lenses() -> None:
     fixes its numbers; another name is a measured or custom one."""
     assert MOUNTS["c3_forward"] == ((0, 0, 1), (1, 0, 0), (0, 1, 0))
     assert MOUNTS["cone_up"] == ((1, 0, 0), (0, -1, 0), (0, 0, -1))
-    assert LENSES == {"e1_f1000": (1000.0, CX, CY), "hfov100": (806.0, CX, CY)}
+    assert LENSES == {"e1_f1000": (1000.0, CX, CY), "hfov100": (806.0, CX, CY),
+                      "cal_20261221": (1379.2, 1021.0, 627.6)}  # SIM-D13, SIM-F24
     e1 = CameraModel()
     assert (e1.mount, e1.lens, e1.dist, e1.f_px) == ("c3_forward", "e1_f1000", (0.0,) * 5, 1000.0)
     assert CameraModel.named() == e1
@@ -182,6 +184,35 @@ def test_v_d11_distortion_is_the_detection_d0_convention() -> None:
     for x in np.linspace(-1.0, 1.0, 9).tolist():
         for y in np.linspace(-0.6, 0.6, 7).tolist():
             assert cam.distort_normalized(x, y) == d0.distort_normalized(x, y)
+
+
+def test_sim_d13_the_calibrated_lens_is_the_bench_result() -> None:
+    """SIM-D13, SIM-F24: ``cal_20261221`` holds the bench calibration's numbers
+    (f 1379.2 px, centre 1021.0, 627.6; distortion -0.0218, -0.0360, 0, -0.0002,
+    0.0889). It is not centred and not the default. Field of view: the rays through
+    the left and right edge at the centre row are 70.0 deg apart
+    (atan(1021.5 / 1379.2) + atan(898.5 / 1379.2) = 36.53 + 33.08 = 69.6 deg for the
+    pinhole alone; the distortion widens it to 70.0). The radial term never folds, so
+    every pixel of the frame inverts and comes back within 1e-6 px."""
+    assert DIST_CAL_20261221 == (-0.0218, -0.0360, 0.0, -0.0002, 0.0889)
+    cam = CameraModel.named("cone_up", "cal_20261221", dist=DIST_CAL_20261221)
+    assert (cam.f_px, cam.cx, cam.cy) == (1379.2, 1021.0, 627.6)
+    assert CameraModel().lens == "e1_f1000"  # the default did not move
+    assert cam.fold_radius == math.inf
+    left = cam.undistort_px(-0.5, cam.cy)[0]
+    right = cam.undistort_px(1919.5, cam.cy)[0]
+    hfov = math.degrees(math.atan((right - cam.cx) / cam.f_px)
+                        - math.atan((left - cam.cx) / cam.f_px))
+    assert hfov == pytest.approx(70.0, abs=0.1)
+    moved = 0.0
+    for u in np.linspace(-0.5, 1919.5, 25):
+        for v in np.linspace(-0.5, 1199.5, 16):
+            up, vp = cam.undistort_px(float(u), float(v))
+            assert not math.isnan(up)
+            back = cam.distort_px(up, vp)
+            assert back == pytest.approx((u, v), abs=1e-6)
+            moved = max(moved, math.hypot(up - u, vp - v))
+    assert 5.0 < moved < 12.0  # the calibration: 9 px at most inside the frame
 
 
 @pytest.mark.parametrize("lens", ["e1_f1000", "hfov100"])

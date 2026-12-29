@@ -8,6 +8,13 @@ protobuf>=5.27
 [dev]
 pytest>=8.0
 ruff>=0.4
+pymavlink>=2.4.50
+
+[drone]
+pymavlink>=2.4.50
+
+[percepd]
+onnxruntime>=1.17
 
 [proto]
 grpcio-tools>=1.60

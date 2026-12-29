@@ -122,7 +122,7 @@ first.
 | A contract clause changes only with a decision row in section 11 of `DRONE_CONTRACTS_D0.md`, committed before the code that uses it | `CLAUDE.md`; contract change rule; E2 brief section 0 |
 | Labels: Chosen, Provisional, Measured, Deferred, Rejected. Nothing is Measured. The agent never promotes a label. It records the reading and proposes a label to Samuel | `CLAUDE.md` |
 | fc_link has no parameter-write path | [F1]; V-D7 |
-| Loading the parameter file is the operator's step with a ground station. No repository code writes a parameter. `check_params.py fc` only reads; it is not fc_link | FC README section 6; B-D4; B-F96 |
+| Loading the parameter file is the operator's step with a ground station. No repository code writes a parameter, with one exception from SIM-D7: the motor bench dashboard sets the six session parameters of the simulator data capture (and sets them back) at Samuel's click, never an agent's. `check_params.py fc` only reads; it is not fc_link | FC README section 6; B-D4; B-F96; SIM-D7 |
 | No real-FC sends beyond [F1] (c): the companion's stream requests, heartbeat, tones and exit requests | [F1] (c); B-D1 |
 | Gate scenes S1 to S6 and their seeds never change. Never tune on gate seeds | `CLAUDE.md`; E2 brief section 7 |
 | Nothing from `_local/` enters the repo | E1 brief section 7; E2 brief section 0 |

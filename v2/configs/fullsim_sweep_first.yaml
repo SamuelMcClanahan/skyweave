@@ -1,0 +1,68 @@
+# Every range below is an assumption to be confirmed by the owner.
+# Nothing in this file is Measured.
+
+schema: skyweave.fullsim.sweep/1
+name: first
+vehicle: cone_x_tmotor
+law: pure_pursuit
+scenarios: [S2]
+seeds_per_case: 3
+random_cases: 12
+
+axes:
+  mass:
+    low: 0.9
+    high: 1.1
+    scale: linear
+    label: Provisional
+    source: "not weighed (SIM-F32); the range is the planner's choice"
+  inertia:
+    low: 0.8
+    high: 1.2
+    scale: linear
+    label: Provisional
+    source: "scaled CAD value, products unknown (SIM-F34); planner's choice"
+  thrust:
+    low: 0.8
+    high: 1.2
+    scale: linear
+    label: Provisional
+    source: "T-Motor's table is 'for reference only' (SIM-F30); the range of the check in SIM-F46"
+  torque:
+    low: 0.85
+    high: 1.15
+    scale: linear
+    label: Provisional
+    source: "SIM-F34: torque could be off by 15 %"
+  motor_lag:
+    low: 0.5
+    high: 2.0
+    scale: log
+    label: Provisional
+    source: "SIM-F34: lag 'could be off by half'"
+  rotor_drag:
+    low: 0.5
+    high: 2.0
+    scale: log
+    label: Provisional
+    source: "SIM-F34: published values span 0.24 to 0.54 1/s"
+  body_drag:
+    low: 0.5
+    high: 2.0
+    scale: log
+    label: Provisional
+    source: "CAD estimate, z is a guess (SIM-F34); planner's choice"
+  com_offset_z_m:
+    low: -0.03
+    high: 0.0
+    scale: linear
+    label: Provisional
+    source: "SIM-D19: off by 'a few centimeters', 'slightly higher'; fullsim/model.py confirms the body frame is FRD (z down), so higher is negative z"
+  wind_mps:
+    low: 0.0
+    high: 5.0
+    scale: linear
+    label: Provisional
+    source: "planner's choice; the slow wind test uses 5 m/s"
+
+camera_timing: [null, cubie_cpu_hot]

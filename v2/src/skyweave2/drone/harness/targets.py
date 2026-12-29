@@ -29,6 +29,11 @@ Probe-scenario kinds ([S9], V-F3; never in a gate scene):
 - :class:`WanderingBird`: a bird circling at one height, a persistent
   false box the detector calls a target (V-D16).
 
+Simulator-preparation kinds (SIM-D16; in no world yet):
+
+- :class:`FreeBalloon`: a balloon let go in a steady wind. It drifts with the
+  air and rises or sinks at the speed its lift and its drag give.
+
 Demo geometry keeps the target above the vehicle's horizon (brief 3.9).
 :func:`require_above_horizon` lets a scenario check that over its window.
 
@@ -47,6 +52,8 @@ import numpy as np
 
 Vec3 = tuple[float, float, float]
 G_MPS2 = 9.80665  # standard gravity, NED +D
+RHO_AIR_KGM3 = 1.225  # sea level, 15 C
+SPHERE_CD = 0.47  # a smooth sphere below its drag crisis (a textbook value)
 
 
 def _vec3(v: Sequence[float], what: str) -> np.ndarray:
@@ -463,3 +470,96 @@ class WanderingBird:
 
     def present(self, t_ms: int) -> bool:
         return True
+
+
+@dataclass(frozen=True, kw_only=True)
+class FreeBalloon:
+    """A balloon let go at ``release_ned`` at ``t_release_ms``, in a steady wind.
+
+    Its end state is exact for a sphere with quadratic drag. Across the ground it
+    moves with the air (``wind_ned``, the velocity of the air, m/s). It rises at
+    the speed where its drag equals its net lift ``F`` (buoyancy minus weight, N;
+    negative for a balloon that is heavier than air, which sinks)::
+
+        A   = pi d^2 / 4
+        w   = sign(F) sqrt(2 |F| / (rho Cd A))        (up is positive)
+        v_T = wind_ned + (0, 0, -w)
+
+    The start is an approximation. Quadratic drag in three axes has no closed
+    form, so the balloon goes from rest to ``v_T`` as with linear drag, with
+    ``tau = (t - t_release) / 1000``::
+
+        p = release + v_T tau - v_T (1 - exp(-tau / T)) T
+        T = m / (0.5 rho Cd A v_ref),  v_ref = max(|w|, |wind|, 0.1 m/s)
+        m = mass_kg + 0.5 rho V       (the air that moves with a sphere)
+
+    ``T`` is the drag's own time constant at the speed ``v_ref``. For the default
+    balloon (0.28 m, 0.09 N of lift, 5 g with its helium) it is 0.3 s and the rise
+    is 2.2 m/s. Both follow from assumed inputs; neither is a record.
+
+    Before the release the balloon is at ``release_ned`` and present (somebody
+    holds it in view). It is gone when it reaches the home ground plane. Gusts
+    and the rotor wash near the vehicle are not modelled (finding SIM-F31).
+    """
+
+    release_ned: Vec3
+    t_release_ms: int = 0
+    wind_ned: Vec3 = (0.0, 0.0, 0.0)
+    diameter_m: float = 0.28
+    net_lift_n: float = 0.09
+    mass_kg: float = 0.005
+    cd: float = SPHERE_CD
+    rho_kgm3: float = RHO_AIR_KGM3
+    name: str = "balloon"
+
+    def __post_init__(self) -> None:
+        _vec3(self.release_ned, "release_ned")
+        _vec3(self.wind_ned, "wind_ned")
+        _int_ms(self.t_release_ms, "t_release_ms")
+        _finite(self.net_lift_n, "net_lift_n")
+        for f in ("diameter_m", "mass_kg", "cd", "rho_kgm3"):
+            _positive(getattr(self, f), f)
+        _check_size(self.name, self.width_m, self.height_m)
+
+    @property
+    def width_m(self) -> float:
+        return self.diameter_m
+
+    @property
+    def height_m(self) -> float:
+        return self.diameter_m
+
+    @property
+    def _drag_area(self) -> float:
+        """``0.5 rho Cd A`` (N per (m/s)^2)."""
+        return 0.5 * self.rho_kgm3 * self.cd * math.pi * self.diameter_m**2 / 4.0
+
+    @property
+    def rise_mps(self) -> float:
+        """End speed upward (negative: it sinks)."""
+        return math.copysign(math.sqrt(abs(self.net_lift_n) / self._drag_area), self.net_lift_n)
+
+    @property
+    def end_velocity_ned(self) -> np.ndarray:
+        return np.asarray(self.wind_ned, dtype=float) + np.array([0.0, 0.0, -self.rise_mps])
+
+    @property
+    def response_s(self) -> float:
+        """The time constant ``T`` of the start."""
+        volume = math.pi * self.diameter_m**3 / 6.0
+        moved = self.mass_kg + 0.5 * self.rho_kgm3 * volume
+        wind = float(np.linalg.norm(np.asarray(self.wind_ned, dtype=float)))
+        return moved / (self._drag_area * max(abs(self.rise_mps), wind, 0.1))
+
+    def position(self, t_ms: int) -> np.ndarray:
+        _int_ms(t_ms, "t_ms")
+        p0 = np.asarray(self.release_ned, dtype=float)
+        if t_ms <= self.t_release_ms:
+            return p0
+        tau = (t_ms - self.t_release_ms) / 1000.0
+        t_c = self.response_s
+        return p0 + self.end_velocity_ned * (tau + t_c * math.expm1(-tau / t_c))
+
+    def present(self, t_ms: int) -> bool:
+        _int_ms(t_ms, "t_ms")
+        return float(self.position(t_ms)[2]) < 0.0
