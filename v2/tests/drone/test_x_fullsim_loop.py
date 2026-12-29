@@ -309,6 +309,72 @@ def test_x12_loop_command_refuses_a_missing_out() -> None:
         main(["loop", "--scenario", "S2", "--seed", "1"])
 
 
+def test_x12_loop_command_plans_and_reports_without_sitl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """[X12] (Provisional), finding SIM-F48: the ``loop`` command plans a
+    Path-based run and reports it without starting SITL or opening sockets."""
+    from types import SimpleNamespace
+
+    import skyweave2.drone.fullsim.loop as loop_module
+    import skyweave2.drone.sitl as sitl_module
+    from skyweave2.drone.fullsim.__main__ import main
+
+    recorded: list[tuple[RunSpec, PlantSpec]] = []
+
+    def fake_ensure_sitl() -> SitlPaths:
+        return SitlPaths(
+            binary=tmp_path / "arducopter",
+            parm=tmp_path / "copter.parm",
+        )
+
+    def fake_run_fullsim(spec: RunSpec, plant: PlantSpec) -> SimpleNamespace:
+        recorded.append((spec, plant))
+        spec.out_dir.mkdir(parents=True, exist_ok=True)
+        (spec.out_dir / "plant.json").write_text(
+            json.dumps({"vehicle": plant.vehicle}),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            spec=spec,
+            scorecard={"passed": True, "final_state": "landed", "checks": []},
+            end_reason=END_LANDED,
+            replay_ok=True,
+        )
+
+    monkeypatch.setattr(sitl_module, "ensure_sitl", fake_ensure_sitl)
+    monkeypatch.setattr(loop_module, "run_fullsim", fake_run_fullsim)
+
+    status = main(
+        [
+            "loop",
+            "--scenario",
+            "S2",
+            "--seed",
+            "1",
+            "--out",
+            str(tmp_path),
+            "--vehicle",
+            "cone_x_tmotor",
+            "--mass",
+            "1.1",
+        ]
+    )
+
+    assert status == 0
+    assert len(recorded) == 1
+    spec, plant = recorded[0]
+    assert isinstance(spec.out_dir, Path)
+    assert spec.out_dir == tmp_path / "pure_pursuit" / "rep1" / "S2" / "1"
+    assert plant.vehicle == "cone_x_tmotor"
+    assert plant.variation == Variation(mass=1.1)
+    report = json.loads(capsys.readouterr().out)
+    assert report["scenario"] == "S2"
+    assert report["seed"] == 1
+
+
 @pytest.mark.slow
 @pytest.mark.sitl
 def test_x12_s2_lands_on_the_fullsim_reference_plant(

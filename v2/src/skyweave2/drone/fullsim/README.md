@@ -80,7 +80,8 @@ Added on 2026-12-21 (decision SIM-D19), Provisional like the rest:
   step. Each frame holds where the balloon lies in the picture of the
   measured lens (`cal_20261221` with its distortion).
 
-Added on 2026-12-28 (finding SIM-F48), Provisional like the rest:
+Added on 2026-12-28 (decision SIM-D21; first runs in SIM-F48), Provisional like
+the rest:
 
 - **[X12] Closed loop and sweep.** `loop.py`: `FullsimLoop` is the harness's
   `ClosedLoop` ([S0]) with one change: SITL runs `--model JSON` against the
@@ -407,9 +408,9 @@ yet.
 - **XF-4** No model yet for: IMU latency, ESC command delay, battery voltage
   curve shape (it is a straight line), temperature, ground effect, and the
   current of the companion computer.
-- **XF-5** The closed-loop harness (`harness/sitl_loop.py`, camera, tracker,
-  companion core) does not fly this simulator yet. Its worlds name an
-  airframe by contract [S12]; adding a JSON airframe is a contract decision.
+- **XF-5** Closed 2026-12-28 by [X12]: the closed-loop harness flies this
+  simulator through a subclass in `loop.py`. The harness's worlds and [S12]
+  did not change, and no JSON airframe was added to them.
 - **XF-6** No tool yet reads a real flight log and compares it with this
   model (the replay and fit step of the sim-to-real loop).
 - **XF-8** On the reference ground, a landing in a 5 m/s wind does not
@@ -469,3 +470,26 @@ yet.
   2026-12-28: with `INS_HNTCH_ENABLE` 1 the binary lists 8 more
   (`INS_HNTCH_FREQ` and so on). A vehicle that needs the notch filter needs a new
   list first.
+- **XF-21** A run of the loop writes the harness's scorecard and `run.json`
+  unchanged, and both still name the backend `ardupilot-copter-4.7.0-sitl`.
+  Only `plant.json` beside them says that the reference plant flew, and with
+  which vehicle and variation. Read the two together.
+- **XF-22** A run repeats its outcome but not its digits. Seen 2026-12-28: the
+  same 96 runs flown twice gave the same pass or fail each time, and miss
+  distances that differ by 0.003 m in the median and 0.012 m at most
+  (SIM-F48). Each run's own replay is exact. A difference of a centimetre or
+  two between two cases is inside this.
+- **XF-23** With the camera timing `cubie_cpu_hot` (0.7 frames a second,
+  1334 ms late) the tracker drops every detection as attitude-degraded
+  (V-D10) and the vehicle never acquires the balloon. Seen in all 21 such
+  flights of the first sweep (SIM-F48).
+- **XF-24** In a 5 m/s wind that is not from behind, one seed of S2 gains and
+  loses the lock 15 times and never commits; the two seeds with the wind from
+  behind pass with misses near 0.3 m (SIM-F48). Three flights, no cause found.
+- **XF-25** The loop flies the E1 software with its forward camera and the
+  harness's camera boxes on the reference plant. It does not use the pictures,
+  the detector, PhysX or the up-looking camera of the cone (E2-D2).
+- **XF-26** The sweep's wind is a mapping of one number: gusts of a tenth of
+  the speed, a change time of 2 s, the direction drawn from the seed
+  (`sweep.py`, Provisional). The first plan has three seeds for each case and
+  ranges that Samuel has not confirmed.
