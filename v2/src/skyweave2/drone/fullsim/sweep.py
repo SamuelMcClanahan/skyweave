@@ -74,6 +74,7 @@ CSV_TAIL_COLUMNS = (
     "passed",
     "final_state",
     "miss_m",
+    "closest_approach_m",
     "error",
 )
 
@@ -235,6 +236,7 @@ class RunRow:
     passed: bool = False
     final_state: str | None = None
     miss_m: float | None = None
+    closest_approach_m: float | None = None
     error: str | None = None
 
 
@@ -640,6 +642,17 @@ def _miss_m(card: Mapping[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def _closest_approach_m(card: Mapping[str, Any]) -> float | None:
+    metrics = card.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    commit = metrics.get("commit_plane_miss")
+    if not isinstance(commit, Mapping):
+        return None
+    value = commit.get("closest_approach_m")
+    return None if value is None else float(value)
+
+
 def _row_from_result(task: _Task, result: Any) -> RunRow:
     card = result.scorecard
     return RunRow(
@@ -653,6 +666,7 @@ def _row_from_result(task: _Task, result: Any) -> RunRow:
         passed=bool(card["passed"]),
         final_state=card.get("final_state"),
         miss_m=_miss_m(card),
+        closest_approach_m=_closest_approach_m(card),
         error=None,
     )
 
@@ -685,6 +699,7 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         passed=False,
         final_state=None,
         miss_m=None,
+        closest_approach_m=None,
         error=_error_text(exc),
     )
 
@@ -771,6 +786,7 @@ def write_results_csv(
                 "passed": _csv_value(row.passed),
                 "final_state": _csv_value(row.final_state),
                 "miss_m": _csv_value(row.miss_m),
+                "closest_approach_m": _csv_value(row.closest_approach_m),
                 "error": _csv_value(row.error),
             }
             for name in value_names:
@@ -779,18 +795,41 @@ def write_results_csv(
 
 
 def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
+    """Summarize a row group.
+
+    ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
+    ``no_miss`` counts the rest.
+    """
     misses = [row.miss_m for row in rows if row.miss_m is not None]
+    closest = [
+        row.closest_approach_m
+        for row in rows
+        if row.closest_approach_m is not None
+    ]
     return {
         "runs": len(rows),
         "passed": sum(1 for row in rows if row.passed),
         "landed": sum(1 for row in rows if row.end_reason == END_LANDED),
         "miss_p95_m": p95(misses) if misses else None,
         "miss_max_m": max(misses) if misses else None,
+        "no_miss": sum(1 for row in rows if row.miss_m is None),
+        "no_crossing": sum(
+            1
+            for row in rows
+            if row.miss_m is None and row.closest_approach_m is not None
+        ),
+        "closest_max_m": max(closest) if closest else None,
     }
 
 
 def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
-    """Summarize rows per case and scenario, then overall."""
+    """Summarize rows per case and scenario, then overall.
+
+    ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
+    ``no_miss`` counts the rest. ``no_crossing`` counts rows with no miss and
+    a recorded closest approach, and ``closest_max_m`` is the largest recorded
+    closest approach when one exists.
+    """
     ordered = _ordered_rows(plan, rows)
     by_case: dict[str, dict[str, dict[str, int | float | None]]] = {}
     for case_name in _case_names(plan):

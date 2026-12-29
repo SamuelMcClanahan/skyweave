@@ -1,7 +1,7 @@
 # Isaac Sim handoff
 
 Written 2026-12-27, brought up to date on 2026-12-28 after the first run on a
-GPU machine and the first closed-loop sweep. It says where things stand and where to look. It decides nothing:
+GPU machine and the first two closed-loop sweeps. It says where things stand and where to look. It decides nothing:
 decisions are the `SIM-D` rows in `DRONE_CONTRACTS_D0.md` section 11.7.
 
 ## State
@@ -17,6 +17,7 @@ on a rented L40S (Brev, VM mode):
 | 2b. Real trees | NVIDIA's models with `--assets` | SIM-F44 |
 | 3. Flight check | ArduCopter flies in PhysX as on the reference plant. `cone_x_tmotor` oscillated on both until it got the real FC's gyro filter | SIM-F45 to SIM-F47 |
 | 4. Closed loop and sweep | The E1 touch pass flies on the reference plant (no GPU). First sweep: 96 runs, 73 pass; the slow camera timing and a 5 m/s wind are what fail | SIM-D21, SIM-F48 |
+| 4b. Camera grid | 6 frame rates by 6 latencies, 111 runs. The pass works at 200 ms and less from 2 frames a second and at 400 ms from 5; later than that it ends short of the balloon; at 1 frame a second no track is confirmed | SIM-F49 |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
@@ -35,6 +36,10 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 5. From the first sweep: the camera timing measured on the Cubie's CPU never gets a
    lock (XF-23), and a 5 m/s wind loses it on one seed (XF-24). Samuel has not yet
    confirmed the sweep's ranges (`v2/configs/fullsim_sweep_first.yaml`).
+6. From the camera grid (SIM-F49, XF-28): the detector on the vehicle has to give
+   about 3 to 5 pictures a second with no more than 200 to 400 ms from picture to
+   box for this pass. The Cubie's CPU gives 0.7 a second at 1334 ms. A run's `passed`
+   does not check the miss: read `no_crossing` in the sweep's summary (XF-27).
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
@@ -51,7 +56,7 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 1. `CLAUDE.md`: the standing rules.
 2. `fullsim/README.md`: how the parts fit, the clauses, "GPU day", known gaps (`XF-`).
 3. `DRONE_CONTRACTS_D0.md` section 11.7: SIM-D10 and SIM-D13 to SIM-D19 (decisions);
-   SIM-F29 and SIM-F34 to SIM-F48 (what the code rests on, and the runs); SIM-D20 and
+   SIM-F29 and SIM-F34 to SIM-F49 (what the code rests on, and the runs); SIM-D20 and
    SIM-D21.
 4. `ISAAC_SIM_SETUP_PLAN.md`: the longer plan. A proposal; it sanctions no work.
 

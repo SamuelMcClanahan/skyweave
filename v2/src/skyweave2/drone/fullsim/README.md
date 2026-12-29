@@ -93,8 +93,12 @@ the rest:
   vehicle, its model ID, the variation, the FC settings and the bridge's
   counters. `sweep.py` reads a plan file of ranges and flies the nominal
   case, each range at its low and high end, each other camera timing, and
-  seeded random cases inside all ranges at once. It uses probe seeds only. A
-  sweep is a development result and never a gate run.
+  seeded random cases inside all ranges at once. A plan may also hold a grid:
+  every combination of listed values, where the camera's frame rate and
+  latency are two names only a grid takes (SIM-F49). It uses probe seeds
+  only. A sweep is a development result and never a gate run. A run's own
+  `passed` does not look at the miss, so read `no_miss`, `no_crossing` and
+  `closest_max_m` in the summary beside it (XF-27).
 
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
@@ -122,6 +126,9 @@ uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle c
 # the sweep over the assumptions: list the cases, then fly them
 uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_first.yaml --list
 uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_first.yaml --out out/sweep --jobs 4
+
+# the camera grid: 6 frame rates by 6 latencies (SIM-F49)
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_camera.yaml --out out/camera --jobs 4
 
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
@@ -493,3 +500,18 @@ yet.
   the speed, a change time of 2 s, the direction drawn from the seed
   (`sweep.py`, Provisional). The first plan has three seeds for each case and
   ranges that Samuel has not confirmed.
+- **XF-27** A run's own `passed` checks the order of the mission states and
+  the safety floors. It does not check the miss. In the camera grid, 33
+  flights passed that committed and never crossed the commit plane, up to
+  2.0 m from the balloon (SIM-F49). The summary's `miss_p95_m` and
+  `miss_max_m` cover only runs with a miss number; `no_miss` counts the
+  rest, `no_crossing` those that committed, and `closest_max_m` is the
+  largest closest approach. S2's own rule over a seed set counts a run with
+  no crossing as an infinite miss.
+- **XF-28** Where the camera's timing breaks the E1 touch pass on this model
+  (SIM-F49, three seeds a cell, ideal boxes). It works at a latency of 200 ms
+  and less from 2 frames a second, and at 400 ms from 5. At 700 ms and more
+  the pass ends 0.2 to 2 m short of the balloon. At 2 frames a second the
+  lock drops once in most flights and comes back after about 10 s. At
+  1 frame a second no track is ever confirmed. Why a late picture ends the
+  pass short was not examined.

@@ -331,6 +331,9 @@ def test_x12_sweep_writers_sort_rows_and_summarize_missing_miss(tmp_path: Path) 
         "landed": 2,
         "miss_p95_m": 2.0,
         "miss_max_m": 2.0,
+        "no_miss": 0,
+        "no_crossing": 0,
+        "closest_max_m": None,
     }
     assert summary["cases"]["mass-low"]["S2"] == {
         "runs": 2,
@@ -338,6 +341,9 @@ def test_x12_sweep_writers_sort_rows_and_summarize_missing_miss(tmp_path: Path) 
         "landed": 1,
         "miss_p95_m": None,
         "miss_max_m": None,
+        "no_miss": 2,
+        "no_crossing": 0,
+        "closest_max_m": None,
     }
     assert summary["overall"] == {
         "runs": 4,
@@ -345,7 +351,89 @@ def test_x12_sweep_writers_sort_rows_and_summarize_missing_miss(tmp_path: Path) 
         "landed": 3,
         "miss_p95_m": 2.0,
         "miss_max_m": 2.0,
+        "no_miss": 2,
+        "no_crossing": 0,
+        "closest_max_m": None,
     }
+
+
+def test_x12_sweep_summary_counts_runs_with_no_plane_crossing(
+    tmp_path: Path,
+) -> None:
+    """[X12], SIM-F49: committed runs without a plane crossing stay visible
+    without changing miss statistics, which use only rows with a miss number."""
+    plan = load_plan(PLAN_PATH)
+    rows = [
+        RunRow(
+            case="nominal",
+            scenario="S2",
+            seed=1,
+            passed=True,
+            miss_m=0.4,
+            closest_approach_m=0.6,
+        ),
+        RunRow(
+            case="nominal",
+            scenario="S2",
+            seed=2,
+            passed=True,
+            miss_m=None,
+            closest_approach_m=1.5,
+        ),
+        RunRow(
+            case="nominal",
+            scenario="S2",
+            seed=3,
+            passed=False,
+            miss_m=None,
+            closest_approach_m=None,
+        ),
+    ]
+    csv_path = tmp_path / "results.csv"
+    write_results_csv(csv_path, plan, rows)
+    with csv_path.open(encoding="utf-8", newline="") as fh:
+        table = list(csv.DictReader(fh))
+    assert [row["closest_approach_m"] for row in table] == ["0.6", "1.5", ""]
+
+    summary = write_summary(tmp_path / "summary.json", plan, rows)
+    for stats in (summary["cases"]["nominal"]["S2"], summary["overall"]):
+        assert stats["no_miss"] == 2
+        assert stats["no_crossing"] == 1
+        assert stats["closest_max_m"] == 1.5
+        assert stats["miss_p95_m"] == 0.4
+        assert stats["miss_max_m"] == 0.4
+
+
+def test_x12_sweep_row_from_result_reads_closest_approach_without_miss() -> None:
+    """[X12] (Provisional), finding SIM-F49: row building keeps a committed
+    run's closest approach when its commit-plane miss is null."""
+    from types import SimpleNamespace
+
+    from skyweave2.drone.fullsim.sweep import _row_from_result
+
+    task = SimpleNamespace(
+        case=SimpleNamespace(name="nominal", values={}, camera_timing=None),
+        scenario="S2",
+        seed=7,
+    )
+    result = SimpleNamespace(
+        scorecard={
+            "metrics": {
+                "commit_plane_miss": {
+                    "miss_m": None,
+                    "closest_approach_m": 1.5,
+                    "t_closest": 123,
+                }
+            },
+            "passed": True,
+            "final_state": "COMPLETE",
+        },
+        end_reason="landed",
+        replay_ok=True,
+    )
+    row = _row_from_result(task, result)
+    assert row.miss_m is None
+    assert row.closest_approach_m == 1.5
 
 
 def test_x12_sweep_list_prints_cases_without_sitl(
@@ -689,6 +777,7 @@ def test_x12_f49_csv_appends_grid_columns_after_axes(tmp_path: Path) -> None:
         "passed",
         "final_state",
         "miss_m",
+        "closest_approach_m",
         "error",
     ]
     assert table[0]["case"] == "nominal"
