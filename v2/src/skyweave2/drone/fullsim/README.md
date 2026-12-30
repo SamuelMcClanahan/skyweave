@@ -126,6 +126,81 @@ Added on 2026-12-29 (decision SIM-D22), Provisional like the rest:
   is not the flight detector. `--plant reference` paints the balloon on a
   plain sky and needs no GPU; `--plant isaac` uses the rendered pictures.
 
+Added on 2026-12-29 (decision SIM-D23; first flights in SIM-F56), Provisional
+like the rest:
+
+- **[X12], more.** (d) Each run writes `hit.json` beside `pass.json`: `hit` is
+  true when the vehicle's reference point (the position SITL reports) came
+  inside the balloon's sphere between the engage and the end of the pass,
+  `hit_in_pass` when that was at or after the commit. It ignores the vehicle's
+  own size, so it is the cautious reading; the truth samples come 50 times a
+  second. The sweep's summary counts `hits`, `hits_in_pass` and `hit_unknown`.
+  `pass.json` and `results.csv` keep their form. (e) `PlantSpec.sitl_params`,
+  `loop --sitl-param NAME=VALUE` and grid names `sitl:SIM_NAME` give SITL more
+  of ArduPilot's own `SIM_*` sensor errors for one run, through the launch
+  defaults file ([F1]). (f) The harness ends a run on a wall-clock limit that
+  assumes the pace of `--speedup`. `wall_scale` multiplies that limit (`loop
+  --wall-scale`, a plan key); with pictures it is 8 unless given.
+- **[X14] The detector in the loop, on painted pictures.** `loop --pictures
+  painted`: `picture_camera.py` keeps the harness camera's timing, drops,
+  dropout windows and truth, and replaces only the boxes. Each frame is
+  painted (sky and ground from the true attitude, every scene object as a red
+  ellipse through the true camera and its lens), goes through the [X9] sensor
+  step, the unchanged `percepd` pipeline with a detector, and the wire form of
+  the [P1] packet, and that packet feeds the companion core. The harness's box
+  noise is not applied: the picture and the detector make the box error. The
+  detector is `RedBlobBackend`, one box for each connected red region. It is a
+  stand-in and not the flight detector; `--detector onnx --model FILE` takes
+  the ONNX detector instead (one flight, a hit: SIM-F58). The simulation waits for the
+  picture: a lock holds the local bridge's physics while a frame is painted
+  and detected, so the camera's configured latency is the only delay the
+  vehicle sees. Local reference plant only. `plant.json` gains the picture
+  settings, and `detect.json` says in how many frames the target was wholly in
+  view and found, the centre error in pixels, the boxes that match no object,
+  and the wall time of each stage.
+- **[X15] Timed simulator faults.** `loop --fault
+  TRIGGER+DELAY_MS:SIM_NAME=VALUE:HOLD_MS` (`faults.py`): the delay counts
+  from the first mission-state packet of `prime`, `search`, `engaged` or
+  `commit`; after the hold the launch value is written back. The write is a
+  MAVLink `PARAM_SET` on the harness's own pilot link (SERIAL0), for `SIM_*`
+  names only, which exist only in the simulator. The companion's link still
+  never writes a parameter ([F1]). `faults.json` holds each write with its
+  trigger, send and confirmation times in simulated ms, and what the FC said
+  (`STATUSTEXT`) from the first write on. Each run starts SITL with fresh
+  parameter storage, so a fault stays inside its run.
+- **[X16] The readiness run.** `readiness.py`: a plan file of named suites,
+  each a scenario, a number of probe seeds, optional pictures, values, camera
+  timing and faults, and what it is expected to show. `hit`: every run lands,
+  passes its scorecard and replays, and `hit_in_pass` is true in at least
+  `min_hits` runs. `safe`: every run lands, passes and replays (the scenario's
+  own checks judge the vehicle). `report`: numbers only. A suite with a fault
+  the FC did not confirm fails. `readiness.json` and `readiness.md` hold the
+  verdicts, the runs and the plan's `not_covered` lines; `ready_in_sim` is
+  true when no `hit` or `safe` suite failed and all suites flew. It is a
+  development result on probe seeds, never an acceptance result.
+- **[X17] The process rehearsal. Not built.** The real `companiond` process on
+  the board's clock, fed over UDP and commanded over its command port, flying
+  the simulator in real time. The number is kept for it (SIM-F56, XF-40).
+- **[X18] Rendered pictures in the loop, on the external bridge.**
+  `picture_service.py`: with `serve --pictures` the bridge process also
+  answers on a loopback TCP port (18507 plus 10 for each instance). The loop
+  sends the true camera once (`hello`), then for each frame the vehicle's true
+  pose at the capture time and the objects to show (`frame`), gets one RGB
+  picture back, and says when it has finished with it (`release`). Between
+  `frame` and `release` the bridge does not advance physics; it still answers
+  SITL's repeated frames. A client that goes away, or 10 s without a release,
+  frees the physics and is counted. Two picture makers stand behind it:
+  `painted` (the painter of [X14]; `serve --plant reference --pictures`, no
+  GPU) and `isaac` (a free camera with the lens of `hello` at the requested
+  pose in the scene of `--scene`, and one red ellipsoid for each object).
+  `loop --external --pictures rendered` uses the service in place of the local
+  painter; the sensor step, `percepd`, the wire form and `detect.json` are
+  those of [X14]. `detect.json` still compares with the projected ellipse, so
+  its centre error says how well the picture agrees with the camera model.
+  False boxes (clutter) are not shown on this route. `plant.json` holds the
+  service's `hello` reply; the wall-clock scale is 40 unless given. The
+  `isaac` maker has not run yet (XF-41).
+
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
 0.734 kg and the published propeller numbers (SIM-F34). Its `fc_params` hold the
@@ -168,6 +243,16 @@ uv run python -m skyweave2.drone.fullsim loop --external --scenario S2 --seed 1 
 
 # the simulator's pictures through percepd, painted pictures, no GPU and no SITL ([X13])
 uv run python -m skyweave2.drone.fullsim percepd-check --seed 1 --out out/percepd-check
+
+# the touch pass with the detector in the loop on painted pictures ([X14])
+uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle cone_x_tmotor --pictures painted --out out/loop-pictures
+
+# the same with a GPS jump of about 8 m for 5 s, 1 s after the engage ([X15])
+uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle cone_x_tmotor --pictures painted --fault engaged+1000:SIM_GPS1_GLTCH_X=0.000072:5000 --out out/loop-glitch
+
+# the readiness run: list the suites, then fly them ([X16])
+uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --list
+uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --out out/readiness --jobs 3
 
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
@@ -460,10 +545,30 @@ boxes are off (clause [X13]). All 13 scenes passed on 2026-12-29 (SIM-F52);
 `docker/isaac/run.sh` with the same arguments runs it from the host, and
 `--assets /work/assets` gives the forest its tree models.
 
-### 5. Not built yet
+### 5. Rendered pictures in the loop ([X18]), not flown yet
 
-The detector in the loop: the closed loop still flies on the harness's camera
-boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
+Built on 2026-12-29 (SIM-D23) and flown only with the painted maker, without
+a GPU (SIM-F56). On the GPU machine, in this order:
+
+```bash
+cd v2
+# the pictures alone, as in step 4
+docker/isaac/run.sh -m skyweave2.drone.fullsim percepd-check --plant isaac \
+  --vehicle cone_x_tmotor --seed 1 --scene field/overcast --out /work/out/x18-percepd
+# the touch pass in PhysX on rendered pictures
+docker/isaac/loop.sh cone_x_tmotor ~/x18-isaac --pictures rendered --scene field/overcast
+```
+
+Then read `plant.json` (`"pictures": "rendered"`, `picture_service.kind` is
+`isaac`), the scorecard, `hit.json` and `detect.json` of the run together. A
+frame costs two renders, so a flight takes tens of minutes. XF-41 lists what
+this first run has to settle.
+
+### 6. Not built yet
+
+The ONNX detector in the loop on rendered pictures (on painted pictures it flew
+once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
+(not sanctioned).
 
 ## Findings (logged, not built around)
 
@@ -563,7 +668,9 @@ boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
   Found 2026-12-29 (SIM-F54, XF-34): it is the wind from ahead.
 - **XF-25** The loop flies the E1 software with its forward camera and the
   harness's camera boxes on the reference plant. It does not use the pictures,
-  the detector, PhysX or the up-looking camera of the cone (E2-D2).
+  the detector, PhysX or the up-looking camera of the cone (E2-D2). Since
+  2026-12-29 it can fly on painted pictures with a stand-in detector ([X14])
+  and, built but not flown in Isaac Sim, on rendered pictures ([X18]).
 - **XF-26** The sweep's wind is a mapping of one number: gusts of a tenth of
   the speed, a change time of 2 s, the direction drawn from the seed
   (`sweep.py`, Provisional). The first plan has three seeds for each case and
@@ -648,3 +755,53 @@ boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
   SIM-F52), where the reference-plant sweeps repeat an outcome and not its
   digits (XF-22). Whether the difference is the plant or the flights that run
   beside each other in a sweep was not examined.
+- **XF-36** The stand-in detector joins red regions that touch. Every scene
+  object is painted red, so when two objects overlap in the picture they come
+  back as one box. Seen 2026-12-29 (SIM-F57): S6 breaks `zero_retargets` in 3
+  of 3 flights with pictures and passes with boxes; the box centre was up to
+  199 px from the target while the bird crossed the kite. With false boxes and
+  a bird (P5) the centre error reached 37 px and the runs passed. What the
+  flight detector does with two overlapping objects is not known.
+- **XF-37** A painted picture is not a camera picture: a flat red ellipse on a
+  plain sky over a plain ground with a straight horizon, no blur, no exposure
+  time, no dim light (XF-9, XF-14). The loop's detection numbers (found in
+  every frame, 0.3 px) say that the chain works and nothing about the
+  detector. The harness's box noise is not applied on this route. Inside a
+  dropout window nothing is painted, the false boxes neither, where the box
+  camera still gives its false boxes.
+- **XF-38** `hit` is geometry from truth: the vehicle's reference point inside
+  the balloon's sphere, sampled 50 times a second. Nothing pops and nothing
+  pushes back, and the vehicle's own size is ignored. A touch before the commit
+  is a `hit` and not a `hit_in_pass` (seen at 5 pictures a second and 400 ms,
+  3 of 3 flights, SIM-F57). A flight that must not hit can still pass within
+  the radius: one of three FC-link blackout flights came to 0.49 m.
+- **XF-39** A fault here is a `SIM_*` parameter, so what it does is ArduPilot's
+  own simulator model, read in the source and not flown on a real FC. Seen
+  2026-12-29 (SIM-F57, 3 flights each): the EKF rejects a GPS jump of 8 m and
+  the FC reports it; with no GPS fix for 5 s, no compass for 5 s, or one motor
+  at 70 % for 3 s the pass still hits and the FC says nothing on the pilot
+  link; a barometer 3 m high for 5 s moves the pass to 0.8 m from the centre
+  in 2 of 3 flights. With the "poor" sensor set no flight began (cause not
+  examined). With bad frames (P6) 1 of 5 flights never commits:
+  bursts of dropped frames that outlast the coast limit kill the track, each
+  loss costs a new search and a new approve, and that flight lost it six
+  times before its budget ran out.
+- **XF-40** The process rehearsal ([X17]) is not built: the companion and
+  `percepd`'s pipeline fly in one process on the simulator's clock. The real
+  `companiond` process, its UDP ports, its command path, the board's clock,
+  real-time pace, start-up and shut-down are not flown closed loop. The
+  companion's command line also cannot set the camera model or the mount.
+- **XF-41** The `isaac` picture maker of [X18] has not run. Unverified in
+  `isaac_world.py`: the free camera's lens attributes and pose writes, the
+  ellipsoid prims (mesh, material, visibility, translate and scale), the two
+  renders and the RGB read. Open: the first capture after the timeline starts,
+  whether the second render shows the new pose and visibility, and whether RTX
+  takes a changed lens when a client connects again. A render call that never
+  returns blocks the bridge. The picture shows the scene and the ellipsoids
+  at the capture time; the PhysX vehicle and its own balloon body are not in
+  it. False boxes are not shown on this route.
+- **XF-42** Pace. The harness's wall-clock limit assumes the pace of
+  `--speedup`; a picture run gets 8 times the limit and a rendered run 40
+  (`wall_scale`, Provisional). In the emulated container on the Mac the sensor
+  step alone takes 86 ms a frame. The readiness plan runs its suites without
+  the sensor step, except `hit-calm`.

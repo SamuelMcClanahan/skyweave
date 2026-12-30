@@ -18,6 +18,9 @@
     python -m skyweave2.drone.fullsim sweep --plan FILE --seed 1 --out DIR
                                                    assumption sweep with probe seeds
 
+    python -m skyweave2.drone.fullsim readiness --plan FILE --seed 1 --out DIR
+                                                   named readiness suites with probe seeds
+
     python -m skyweave2.drone.fullsim isaac-smoke --scene field/overcast --out DIR
                                                    vehicle, scene, balloon and camera
                                                    in Isaac Sim; pictures and a report
@@ -46,7 +49,8 @@ from typing import Any
 
 from skyweave2.drone.fullsim.bridge import DEFAULT_PHYSICS_HZ, SimBridge, Simulator
 from skyweave2.drone.fullsim.forces import Wind
-from skyweave2.drone.fullsim.model import VehicleModel, load_model
+from skyweave2.drone.fullsim.model import VehicleModel, known_sim_params, load_model
+from skyweave2.drone.fullsim.picture_service import PictureError, PictureServer, picture_port
 from skyweave2.drone.fullsim.rigid_body import Plant, ReferencePlant
 from skyweave2.drone.fullsim.variation import Variation, apply_variation
 
@@ -69,6 +73,31 @@ def _variation(args: argparse.Namespace) -> Variation:
         rotor_drag=args.rotor_drag,
         com_offset_m=tuple(args.com_offset),
     )
+
+
+def _sitl_param(text: str) -> tuple[str, float]:
+    name, separator, raw_value = text.partition("=")
+    if not separator or not name or not raw_value or name != name.strip():
+        raise argparse.ArgumentTypeError("expected NAME=VALUE")
+    if name == "SIM_RATE_HZ":
+        raise argparse.ArgumentTypeError(
+            "SIM_RATE_HZ belongs to the bridge (physics_hz)"
+        )
+    if name not in known_sim_params():
+        raise argparse.ArgumentTypeError(
+            f"{name!r} is not a SIM_* parameter of ArduCopter 4.7.0"
+        )
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must have a finite number value, got {raw_value!r}"
+        ) from exc
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must have a finite number value, got {raw_value!r}"
+        )
+    return name, value
 
 
 def _serve_model(args: argparse.Namespace) -> VehicleModel:
@@ -231,14 +260,32 @@ def _loop(args: argparse.Namespace) -> int:
     if args.out is None:
         raise SystemExit("loop needs --out DIR")
 
+    from skyweave2.drone.fullsim.faults import parse_fault
     from skyweave2.drone.fullsim.loop import PlantSpec, run_fullsim
     from skyweave2.drone.harness.batch import plan_runs, plan_seeds, versions
     from skyweave2.drone.harness.scorecard import END_LANDED
     from skyweave2.drone.harness.seeds import SeedSet
+    from skyweave2.drone.percepd.detect import BackendError
     from skyweave2.drone.sitl import ensure_sitl
 
     try:
-        variation = _variation(args)
+        plant_spec = PlantSpec(
+            vehicle=args.vehicle,
+            variation=_variation(args),
+            physics_hz=args.physics_hz,
+            camera_fps=args.camera_fps,
+            camera_latency_ms=args.camera_latency_ms,
+            external=args.external,
+            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
+            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
+            pictures=args.pictures,
+            detector=args.detector,
+            detector_model=args.model,
+            sensor_step=args.sensor_step,
+            sitl_params=dict(args.sitl_param),
+            faults=tuple(parse_fault(text) for text in args.fault),
+            wall_scale=args.wall_scale,
+        )
         seeds = {
             args.scenario: plan_seeds(
                 args.scenario, SeedSet.PROBE, [args.seed], 0
@@ -260,19 +307,11 @@ def _loop(args: argparse.Namespace) -> int:
         run_versions=versions(),
         instance_base=args.instance,
     )[0].spec
-    result = run_fullsim(
-        spec,
-        PlantSpec(
-            vehicle=args.vehicle,
-            variation=variation,
-            physics_hz=args.physics_hz,
-            camera_fps=args.camera_fps,
-            camera_latency_ms=args.camera_latency_ms,
-            external=args.external,
-            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
-            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
-        ),
-    )
+    try:
+        result = run_fullsim(spec, plant_spec)
+    except (BackendError, PictureError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     plant = json.loads(
         (result.spec.out_dir / "plant.json").read_text(encoding="utf-8")
     )
@@ -331,6 +370,73 @@ def _sweep(args: argparse.Namespace) -> int:
     return 0 if all_runs_normal(Path(args.out) / "results.csv") else 1
 
 
+def _readiness(args: argparse.Namespace) -> int:
+    from skyweave2.drone.fullsim.readiness import (
+        list_suites,
+        load_plan,
+        run_readiness,
+    )
+
+    if args.plan is None:
+        print("error: readiness needs --plan FILE", file=sys.stderr)
+        return 2
+    try:
+        plan = load_plan(args.plan)
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    suite_names = (
+        None
+        if not args.suite
+        else [name for group in args.suite for name in group]
+    )
+    if (
+        args.seed < 0
+        or args.seed >= 2**32
+        or args.jobs < 1
+        or not math.isfinite(args.speedup)
+        or args.speedup <= 0
+    ):
+        print(
+            "error: --seed must be a 32-bit unsigned int, --jobs must be >= 1 "
+            "and --speedup must be > 0",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        planned = list_suites(plan, suite_names)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.list:
+        print(json.dumps(planned, indent=1, sort_keys=True))
+        return 0
+    if args.out is None:
+        print("error: readiness needs --out DIR unless --list is used", file=sys.stderr)
+        return 2
+
+    from skyweave2.drone.sitl import ensure_sitl
+
+    try:
+        sitl_paths = ensure_sitl()
+        report = run_readiness(
+            plan,
+            seed=args.seed,
+            out=Path(args.out),
+            jobs=args.jobs,
+            speedup=args.speedup,
+            sitl_paths=sitl_paths,
+            instance_base=args.instance,
+            suites=suite_names,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=1, sort_keys=True, allow_nan=False))
+    return 1 if args.strict and not report["ready_in_sim"] else 0
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     from skyweave2.drone.guidance import LAWS
     from skyweave2.drone.harness.seeds import ALL_SCENARIOS
@@ -338,17 +444,53 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m skyweave2.drone.fullsim")
     p.add_argument(
         "command",
-        choices=("check", "serve", "plant-check", "isaac-smoke", "percepd-check", "loop", "sweep"),
+        choices=(
+            "check",
+            "serve",
+            "plant-check",
+            "isaac-smoke",
+            "percepd-check",
+            "loop",
+            "sweep",
+            "readiness",
+        ),
     )
-    p.add_argument("--scene", default="field/overcast", help="camera checks: place/light")
+    p.add_argument("--scene", default="field/overcast", help="serve or camera checks: place/light")
     p.add_argument(
-        "--out", default=None, help="camera checks, loop or sweep: output directory"
+        "--out", default=None, help="camera checks, loop, sweep or readiness: output directory"
     )
     p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
-    p.add_argument("--model", type=Path, help="percepd-check: YOLOX ONNX model path")
-    p.add_argument("--plan", default=None, metavar="FILE", help="sweep: plan YAML")
-    p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
-    p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")
+    p.add_argument("--model", type=Path, help="percepd-check or loop: YOLOX ONNX model path")
+    p.add_argument(
+        "--pictures", nargs="?", const=True, choices=("painted", "rendered"),
+        help="serve: enable picture service; loop: choose painted or rendered",
+    )
+    p.add_argument("--detector", choices=("red", "onnx"), default="red", help="loop: detector")
+    p.add_argument(
+        "--no-sensor-step", dest="sensor_step", action="store_false",
+        help="loop: skip the sensor step on pictures",
+    )
+    p.add_argument(
+        "--plan", default=None, metavar="FILE", help="sweep or readiness: plan YAML"
+    )
+    p.add_argument(
+        "--list", action="store_true", help="sweep or readiness: print without flying"
+    )
+    p.add_argument(
+        "--jobs", type=int, default=4, help="sweep or readiness: parallel SITL workers"
+    )
+    p.add_argument(
+        "--suite",
+        action="append",
+        nargs="+",
+        metavar="NAME",
+        help="readiness: fly only the named suite (repeatable)",
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="readiness: exit 1 when ready_in_sim is false",
+    )
     p.add_argument("--assets", default=None, metavar="DIR",
                    help="isaac: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
     p.add_argument("--seconds", type=float, default=2.0, help="camera checks: simulated time")
@@ -391,6 +533,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="loop: maximum camera latency jitter in milliseconds (>= 0)",
     )
     p.add_argument("--speedup", type=float, default=None)
+    p.add_argument(
+        "--wall-scale",
+        type=float,
+        default=None,
+        help="loop: wall-clock timeout multiplier (finite and >= 1)",
+    )
     p.add_argument("--seed", type=int, required=True, help="seed of the gusts or loop run")
     p.add_argument("--wind-ned", type=float, nargs=3, default=(0.0, 0.0, 0.0),
                    metavar=("N", "E", "D"), help="air velocity, m/s")  # fmt: skip
@@ -421,16 +569,38 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="loop or serve: body-frame CoM offset, m",
     )
     p.add_argument(
+        "--sitl-param",
+        action="append",
+        default=[],
+        type=_sitl_param,
+        metavar="NAME=VALUE",
+        help="loop: extra ArduPilot SIM_* sensor error parameter (repeatable)",
+    )
+    p.add_argument(
+        "--fault",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="loop: timed SIM_* write, trigger[+delay_ms]:NAME=VALUE[:hold_ms] (repeatable)",
+    )
+    p.add_argument(
         "--external", action="store_true",
         help="check or loop: use a running bridge on the same instance",
     )
     p.add_argument("--no-land", action="store_true", help="check: end in the air (XF-8)")
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
+    if args.pictures is not None:
+        if args.command == "serve" and args.pictures is not True:
+            p.error("serve --pictures takes no value")
+        if args.command == "loop" and args.pictures is True:
+            p.error("loop --pictures needs painted or rendered")
+        if args.command not in ("serve", "loop"):
+            p.error("--pictures is available with serve and loop")
     if args.speedup is None:
-        args.speedup = 4.0 if args.command == "sweep" else 5.0
+        args.speedup = 4.0 if args.command in ("sweep", "readiness") else 5.0
     if args.instance is None:
-        args.instance = 20 if args.command == "sweep" else 0
+        args.instance = 20 if args.command in ("sweep", "readiness") else 0
     return args
 
 
@@ -440,9 +610,17 @@ def main(argv: list[str] | None = None) -> int:
         return _loop(args)
     if args.command == "sweep":
         return _sweep(args)
+    if args.command == "readiness":
+        return _readiness(args)
+    scene_spec = None
     if args.command == "serve":
         try:
             model = _serve_model(args)
+            if args.pictures and args.plant == "isaac":
+                from skyweave2.drone.fullsim.scenes import SceneSpec
+
+                place, _, light = args.scene.partition("/")
+                scene_spec = SceneSpec(place=place, light=light, seed=args.seed)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -484,16 +662,40 @@ def main(argv: list[str] | None = None) -> int:
             rows = compare(reference, Simulator(model, plant, physics_hz=args.physics_hz))
             print(format_rows(rows))
             return 0 if all(r.ok for r in rows) else 1
+        maker = None
+        if args.pictures:
+            if scene_spec is not None:
+                from skyweave2.drone.fullsim.isaac_world import IsaacPictureMaker
+
+                maker = IsaacPictureMaker(
+                    scene_spec, plant.origin_enu,
+                    assets=None if args.assets is None else Path(args.assets),
+                )  # fmt: skip
+                kind, scene = "isaac", args.scene
+            else:
+                from skyweave2.drone.fullsim.picture_painter import PaintedPictureMaker
+
+                maker = PaintedPictureMaker()
+                kind, scene = "painted", "painted-horizon"
         sim = Simulator(model, plant, wind=_wind(args), physics_hz=args.physics_hz)
         bridge = SimBridge(sim, instance=args.instance)
-        print(f"serving {model.name} ({args.plant} plant) on UDP {bridge._sock.port}", flush=True)
         try:
+            endpoint = f"UDP {bridge._sock.port}"
+            if maker is not None:
+                bridge.picture_service = PictureServer(
+                    maker, kind=kind, scene=scene, instance=args.instance
+                )
+                endpoint += f" and picture TCP {picture_port(args.instance)}"
+            print(f"serving {model.name} ({args.plant} plant) on {endpoint}", flush=True)
             bridge.serve(threading.Event())
         except KeyboardInterrupt:
             pass
         finally:
             bridge.close()
-        print(json.dumps(vars(bridge.counters)))
+        counters = asdict(bridge.counters)
+        if bridge.picture_service is not None:
+            counters["pictures"] = asdict(bridge.picture_service.counters)
+        print(json.dumps(counters))
         return 0
 
     return _run(app, job)

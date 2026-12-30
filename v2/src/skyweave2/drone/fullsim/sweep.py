@@ -15,7 +15,7 @@ import math
 import multiprocessing
 import subprocess
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -24,7 +24,9 @@ from typing import Any
 import numpy as np
 import yaml
 
+from skyweave2.drone.fullsim.faults import Fault
 from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
+from skyweave2.drone.fullsim.model import known_sim_params
 from skyweave2.drone.harness.batch import plan_seeds, versions
 from skyweave2.drone.harness.camera_sim import (
     BENCH_TIMING_20261221,
@@ -150,6 +152,10 @@ class SweepPlan:
     axes: tuple[AxisSpec, ...]
     camera_timing: tuple[str | None, ...]
     grid: GridSpec | None = None
+    pictures: str | None = None
+    detector: str | None = None
+    sensor_step: bool | None = None
+    wall_scale: float | None = None
 
     def to_obj(self) -> dict[str, Any]:
         out = {
@@ -165,6 +171,14 @@ class SweepPlan:
         }
         if self.grid is not None:
             out["grid"] = self.grid.to_obj()
+        if self.pictures is not None:
+            out["pictures"] = self.pictures
+        if self.detector is not None:
+            out["detector"] = self.detector
+        if self.sensor_step is not None:
+            out["sensor_step"] = self.sensor_step
+        if self.wall_scale is not None:
+            out["wall_scale"] = self.wall_scale
         return out
 
 
@@ -176,6 +190,11 @@ class Case:
     values: Mapping[str, float | None]
     camera_timing: str | None
     vehicle: str
+    pictures: str | None = None
+    detector: str | None = None
+    sensor_step: bool | None = None
+    wall_scale: float | None = None
+    faults: tuple[Fault, ...] = ()
 
     @property
     def axis_values(self) -> Mapping[str, float | None]:
@@ -223,6 +242,11 @@ class Case:
         camera_latency_jitter_max_ms = self.values.get(
             "camera_latency_jitter_max_ms"
         )
+        sitl_params = {
+            name[len("sitl:") :]: float(value)
+            for name, value in self.values.items()
+            if name.startswith("sitl:") and value is not None
+        }
         return PlantSpec(
             vehicle=self.vehicle,
             variation=Variation(
@@ -251,6 +275,12 @@ class Case:
                 if wind_from_rel_deg is None
                 else float(wind_from_rel_deg)
             ),
+            pictures=self.pictures,
+            detector="red" if self.detector is None else self.detector,
+            sensor_step=True if self.sensor_step is None else self.sensor_step,
+            sitl_params=sitl_params or None,
+            wall_scale=self.wall_scale,
+            faults=self.faults,
         )
 
     def to_obj(self) -> dict[str, Any]:
@@ -285,6 +315,8 @@ class RunRow:
     closest_run_m: float | None = None
     closest_minus_commit_ms: int | float | None = None
     has_pass_report: bool = False
+    hit: bool | None = None
+    hit_in_pass: bool | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -334,6 +366,45 @@ def _label_source(raw: Mapping[str, Any], where: str) -> tuple[str, str]:
     if not isinstance(source, str) or not source.strip():
         raise ValueError(f"{where}: source must be a non-empty string")
     return label, source
+
+
+def _picture_options(
+    raw: Mapping[str, Any], where: str
+) -> tuple[str | None, str | None, bool | None]:
+    """Return explicitly present picture settings without changing legacy plans."""
+    pictures = raw.get("pictures") if "pictures" in raw else None
+    if "pictures" in raw and pictures != "painted":
+        raise ValueError(
+            f"{where}: pictures must be 'painted' when set, got {pictures!r}"
+        )
+
+    detector = raw.get("detector") if "detector" in raw else None
+    if "detector" in raw:
+        if detector == "onnx":
+            raise ValueError(
+                f"{where}: detector 'onnx' is refused in a plan for now"
+            )
+        if detector != "red":
+            raise ValueError(
+                f"{where}: detector must be 'red' when set, got {detector!r}"
+            )
+
+    sensor_step = raw.get("sensor_step") if "sensor_step" in raw else None
+    if "sensor_step" in raw and not isinstance(sensor_step, bool):
+        raise ValueError(
+            f"{where}: sensor_step must be a boolean, got {sensor_step!r}"
+        )
+    return pictures, detector, sensor_step
+
+
+def _wall_scale(raw: Mapping[str, Any], where: str) -> float | None:
+    """Return an optional Provisional wall-clock multiplier."""
+    if "wall_scale" not in raw or raw["wall_scale"] is None:
+        return None
+    value = _finite_number(raw["wall_scale"], f"{where}: wall_scale")
+    if value < 1.0:
+        raise ValueError(f"{where}: wall_scale must be >= 1, got {raw['wall_scale']!r}")
+    return value
 
 
 def _axis_spec(name: Any, raw: Any) -> AxisSpec:
@@ -389,10 +460,23 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
 
     parsed: list[tuple[str, tuple[float, ...]]] = []
     for name, raw_list in raw_values.items():
-        if not isinstance(name, str) or name not in GRID_AXES:
+        is_sitl = isinstance(name, str) and name.startswith("sitl:")
+        if not isinstance(name, str) or (name not in GRID_AXES and not is_sitl):
             raise ValueError(
-                f"unknown grid axis name {name!r}; allowed: {', '.join(GRID_AXES)}"
+                f"unknown grid axis name {name!r}; allowed: "
+                f"{', '.join(GRID_AXES)}, sitl:<known SIM_*>"
             )
+        if is_sitl:
+            param = name[len("sitl:") :]
+            if param == "SIM_RATE_HZ":
+                raise ValueError(
+                    "grid axis 'sitl:SIM_RATE_HZ' belongs to the bridge (physics_hz)"
+                )
+            if param not in known_sim_params():
+                raise ValueError(
+                    f"grid axis {name!r}: {param!r} is not a SIM_* parameter "
+                    "of ArduCopter 4.7.0"
+                )
         if name in axis_names:
             raise ValueError(f"grid axis {name!r} may not also appear in axes")
         if not isinstance(raw_list, list) or not raw_list:
@@ -512,7 +596,13 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         "axes",
         "camera_timing",
     }
-    expected = required | {"grid"}
+    expected = required | {
+        "grid",
+        "pictures",
+        "detector",
+        "sensor_step",
+        "wall_scale",
+    }
     unknown = set(doc) - expected
     missing = required - set(doc)
     if unknown or missing:
@@ -524,6 +614,8 @@ def plan_from_obj(doc: Any) -> SweepPlan:
     name = _required_string(doc, "name")
     vehicle = _required_string(doc, "vehicle")
     law = _required_string(doc, "law")
+    pictures, detector, sensor_step = _picture_options(doc, "sweep plan")
+    wall_scale = _wall_scale(doc, "sweep plan")
 
     raw_scenarios = doc["scenarios"]
     if not isinstance(raw_scenarios, list) or not raw_scenarios:
@@ -583,6 +675,10 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         axes=axes,
         camera_timing=tuple(camera_timing),
         grid=grid,
+        pictures=pictures,
+        detector=detector,
+        sensor_step=sensor_step,
+        wall_scale=wall_scale,
     )
 
 
@@ -632,35 +728,29 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
     seed = _uint32(seed)
     base = _base_values(plan)
     first_camera = plan.camera_timing[0]
-    out = [
-        Case(
-            name="nominal",
-            values=dict(base),
-            camera_timing=first_camera,
+
+    def case(name: str, values: Mapping[str, float | None], camera_timing: str | None) -> Case:
+        return Case(
+            name=name,
+            values=values,
+            camera_timing=camera_timing,
             vehicle=plan.vehicle,
+            pictures=plan.pictures,
+            detector=plan.detector,
+            sensor_step=plan.sensor_step,
+            wall_scale=plan.wall_scale,
         )
+
+    out = [
+        case("nominal", dict(base), first_camera)
     ]
     for axis in plan.axes:
         for bound, value in (("low", axis.low), ("high", axis.high)):
             values = dict(base)
             values[axis.name] = value
-            out.append(
-                Case(
-                    name=f"{axis.name}-{bound}",
-                    values=values,
-                    camera_timing=first_camera,
-                    vehicle=plan.vehicle,
-                )
-            )
+            out.append(case(f"{axis.name}-{bound}", values, first_camera))
     for timing in plan.camera_timing[1:]:
-        out.append(
-            Case(
-                name=_camera_case_name(timing),
-                values=dict(base),
-                camera_timing=timing,
-                vehicle=plan.vehicle,
-            )
-        )
+        out.append(case(_camera_case_name(timing), dict(base), timing))
     if plan.grid is not None:
         value_lists = [values for _, values in plan.grid.values]
         for index, combination in enumerate(
@@ -669,14 +759,7 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
             values = dict(base)
             for (name, _), value in zip(plan.grid.values, combination, strict=True):
                 values[name] = value
-            out.append(
-                Case(
-                    name=f"grid-{index:03d}",
-                    values=values,
-                    camera_timing=first_camera,
-                    vehicle=plan.vehicle,
-                )
-            )
+            out.append(case(f"grid-{index:03d}", values, first_camera))
 
     rng = np.random.default_rng([seed, _RANDOM_CASE_STREAM])
     for index in range(1, plan.random_cases + 1):
@@ -690,19 +773,12 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
                 )
             values[axis.name] = value
         timing = plan.camera_timing[int(rng.integers(0, len(plan.camera_timing)))]
-        out.append(
-            Case(
-                name=f"random-{index:03d}",
-                values=values,
-                camera_timing=timing,
-                vehicle=plan.vehicle,
-            )
-        )
+        out.append(case(f"random-{index:03d}", values, timing))
     return out
 
 
 def plan_id(
-    plan: SweepPlan,
+    plan: Any,
     seed: int,
     versions: Mapping[str, str],
     git_revision: str,
@@ -766,7 +842,11 @@ def _pass_number(value: Any) -> int | float | None:
     return value
 
 
-def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
+def _pass_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _pass_values(out_dir: Any) -> dict[str, bool | int | float | None]:
     path = Path(out_dir) / "pass.json" if isinstance(out_dir, (str, Path)) else None
     if path is None:
         return {}
@@ -786,10 +866,28 @@ def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
     }
 
 
+def _hit_values(out_dir: Any) -> dict[str, bool | None]:
+    path = Path(out_dir) / "hit.json" if isinstance(out_dir, (str, Path)) else None
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(doc, Mapping):
+        return {}
+    return {
+        "hit": _pass_bool(doc.get("hit")),
+        "hit_in_pass": _pass_bool(doc.get("hit_in_pass")),
+    }
+
+
 def _row_from_result(task: _Task, result: Any) -> RunRow:
     card = result.scorecard
     task_spec = getattr(task, "spec", None)
-    pass_values = _pass_values(getattr(task_spec, "out_dir", None))
+    out_dir = getattr(task_spec, "out_dir", None)
+    pass_values = _pass_values(out_dir)
+    hit_values = _hit_values(out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -808,6 +906,8 @@ def _row_from_result(task: _Task, result: Any) -> RunRow:
         closest_run_m=pass_values.get("closest_run_m"),
         closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
         has_pass_report=True,
+        hit=hit_values.get("hit"),
+        hit_in_pass=hit_values.get("hit_in_pass"),
     )
 
 
@@ -829,6 +929,7 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         _write_error(task.spec.out_dir, exc)
     reason = f"error: {_error_text(exc)}"
     pass_values = _pass_values(task.spec.out_dir)
+    hit_values = _hit_values(task.spec.out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -847,6 +948,8 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         closest_run_m=pass_values.get("closest_run_m"),
         closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
         has_pass_report=True,
+        hit=hit_values.get("hit"),
+        hit_in_pass=hit_values.get("hit_in_pass"),
     )
 
 
@@ -865,21 +968,63 @@ def _instance_free(instance: int) -> bool:
         return False
 
 
-def _run_task(task: _Task, fallback_start: int) -> RunRow:
+def _run_task(
+    task: _Task,
+    fallback_start: int,
+    runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+) -> RunRow:
+    active_runner = run_fullsim if runner is None else runner
+    check_instance = active_runner is run_fullsim
     attempts = 0
     while True:
         attempts += 1
         instance = _WORKER_INSTANCE if _WORKER_INSTANCE is not None else task.spec.instance
-        if not _instance_free(instance):
+        if check_instance and not _instance_free(instance):
             instance = free_instance(start=fallback_start, stop=fallback_start + 40)
         spec = replace(task.spec, instance=instance)
         try:
-            result = run_fullsim(spec, task.plant)
+            result = active_runner(spec, task.plant)
         except Exception as exc:  # noqa: BLE001 - a raised run is one failed row
             return _failed_row(task, exc)
         if attempts < 2 and result.end_reason.startswith(_RETRYABLE):
             continue
         return _row_from_result(task, result)
+
+
+def _run_tasks(
+    tasks: Sequence[_Task],
+    *,
+    jobs: int,
+    instance_base: int,
+    runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+    in_process: bool = False,
+) -> list[RunRow]:
+    """Run sweep tasks in the shared pool, or sequentially if requested."""
+    if not tasks:
+        return []
+    rows: list[RunRow] = []
+    fallback = instance_base + jobs + 10
+    if in_process:
+        return [_run_task(task, fallback, runner) for task in tasks]
+
+    ctx = multiprocessing.get_context("spawn")
+    counter = ctx.Value("i", 0)
+    with ProcessPoolExecutor(
+        max_workers=jobs,
+        mp_context=ctx,
+        initializer=_init_worker,
+        initargs=(counter, instance_base),
+    ) as pool:
+        futures = {
+            pool.submit(_run_task, task, fallback, runner): task for task in tasks
+        }
+        for future in as_completed(futures):
+            task = futures[future]
+            try:
+                rows.append(future.result())
+            except Exception as exc:  # noqa: BLE001 - keep the remaining runs
+                rows.append(_failed_row(task, exc))
+    return rows
 
 
 def _ordered_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> list[RunRow]:
@@ -1011,6 +1156,11 @@ def _stats(
                     if row.closest_minus_commit_ms is not None
                     and row.closest_minus_commit_ms < 0
                 ),
+                "hits": sum(1 for row in rows if row.hit is True),
+                "hits_in_pass": sum(
+                    1 for row in rows if row.hit_in_pass is True
+                ),
+                "hit_unknown": sum(1 for row in rows if row.hit is None),
             }
         )
     return stats
@@ -1029,7 +1179,9 @@ def summarize_rows(
     a recorded closest approach, and ``closest_max_m`` is the largest recorded
     closest approach when one exists. ``closest_run_max_m`` is the largest
     whole-pass closest range, and ``closest_before_commit`` counts negative
-    closest-to-commit times.
+    closest-to-commit times. ``hits`` counts true hit judgements,
+    ``hits_in_pass`` counts hits at or after the commit, and ``hit_unknown``
+    counts runs whose hit report has no true/false judgement.
     """
     ordered = _ordered_rows(plan, rows)
     with_pass = _include_pass_columns(ordered, include_pass_metrics)
@@ -1139,29 +1291,11 @@ def run_sweep(
                     )
                 )
 
-    rows: list[RunRow] | None = None
-    if tasks:
-        rows = []
-        ctx = multiprocessing.get_context("spawn")
-        counter = ctx.Value("i", 0)
-        fallback = instance_base + jobs + 10
-        with ProcessPoolExecutor(
-            max_workers=jobs,
-            mp_context=ctx,
-            initializer=_init_worker,
-            initargs=(counter, instance_base),
-        ) as pool:
-            futures = {
-                pool.submit(_run_task, task, fallback): task for task in tasks
-            }
-            for future in as_completed(futures):
-                task = futures[future]
-                try:
-                    rows.append(future.result())
-                except Exception as exc:  # noqa: BLE001 - keep the remaining runs
-                    rows.append(_failed_row(task, exc))
-    if rows is None:
-        rows = []
+    rows = _run_tasks(
+        tasks,
+        jobs=jobs,
+        instance_base=instance_base,
+    )
 
     ordered = _ordered_rows(plan, rows)
     write_results_csv(
