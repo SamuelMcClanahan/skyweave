@@ -1,4 +1,4 @@
-"""Provisional painted pictures through the real percepd pipeline ([X14])."""
+"""Provisional pictures through the real percepd pipeline ([X14], [X18])."""
 
 from __future__ import annotations
 
@@ -12,8 +12,16 @@ from typing import Any, cast
 import numpy as np
 
 from skyweave2.drone import packets
-from skyweave2.drone.camera import CameraModel, r_ned_body
-from skyweave2.drone.fullsim.percepd_feed import BALLOON_RGB
+from skyweave2.drone.camera import CameraModel
+from skyweave2.drone.fullsim.picture_painter import GROUND_RGB as GROUND_RGB
+from skyweave2.drone.fullsim.picture_painter import SKY_RGB as SKY_RGB
+from skyweave2.drone.fullsim.picture_painter import (
+    Ellipse,
+    PaintedPictureMaker,
+    picture_rotation,
+    project_ellipse,
+)
+from skyweave2.drone.fullsim.picture_service import PictureClient, PictureObject, PicturePose
 from skyweave2.drone.fullsim.sensor import SensorModel
 from skyweave2.drone.harness.camera_sim import CameraSimConfig, Frame, Pose, SyntheticCamera
 from skyweave2.drone.harness.targets import Trajectory
@@ -22,9 +30,6 @@ from skyweave2.drone.percepd.pipeline import Percepd, PipelineConfig
 from skyweave2.drone.percepd.sources import EndOfSource
 from skyweave2.drone.percepd.sources import Frame as SourceFrame
 
-SKY_RGB = (100, 150, 200)
-GROUND_RGB = (90, 110, 70)
-_BACKGROUND_RGB = np.array((SKY_RGB, GROUND_RGB), dtype=np.uint8)
 _DROPOUT_STREAM = 0x504943
 
 
@@ -136,42 +141,14 @@ class PictureRuntime:
         }
 
 
-@dataclass(frozen=True)
-class _Ellipse:
-    u: float
-    v: float
-    w: float
-    h: float
-
-    def wholly_in_view(self, width: int, height: int) -> bool:
-        return (
-            -0.5 <= self.u - self.w / 2 <= self.u + self.w / 2 <= width - 0.5
-            and -0.5 <= self.v - self.h / 2 <= self.v + self.h / 2 <= height - 0.5
-        )
-
-    def contains(self, u: float, v: float) -> bool:
-        return math.hypot((u - self.u) / (self.w / 2), (v - self.v) / (self.h / 2)) <= 1
-
-    def paint(self, image: np.ndarray) -> None:
-        height, width = image.shape[:2]
-        x0 = max(0, math.ceil(self.u - self.w / 2))
-        x1 = min(width, math.floor(self.u + self.w / 2) + 1)
-        y0 = max(0, math.ceil(self.v - self.h / 2))
-        y1 = min(height, math.floor(self.v + self.h / 2) + 1)
-        if x0 >= x1 or y0 >= y1:
-            return
-        y, x = np.ogrid[y0:y1, x0:x1]
-        inside = ((x - self.u) / (self.w / 2)) ** 2 + ((y - self.v) / (self.h / 2)) ** 2 <= 1
-        region = image[y0:y1, x0:x1]
-        region[inside] = BALLOON_RGB
-
-
 class PictureCamera(SyntheticCamera):
     """Keep harness timing and truth, replacing its box errors with pixels ([X14]).
 
     The per-object dropout draws use this camera's own seeded stream. Percepd's
     contiguous grab counter cannot represent harness skips, so the wire sender
-    replaces ``frame_seq`` with the harness index before encoding.
+    replaces ``frame_seq`` with the harness index before encoding. A picture
+    client leaves the frame held for its caller to release after delivery.
+    Pixel-space synthetic clutter is painted only on the local route.
     """
 
     def __init__(
@@ -184,6 +161,7 @@ class PictureCamera(SyntheticCamera):
         sensor_step: bool = True,
         nominal: CameraModel | None = None,
         t0_ms: int = 0,
+        picture_client: PictureClient | None = None,
     ) -> None:
         super().__init__(
             replace(config, center_sigma_px=0.0, size_sigma_frac=0.0),
@@ -194,52 +172,17 @@ class PictureCamera(SyntheticCamera):
         self.runtime = runtime
         self.target = target
         self.sensor = SensorModel() if sensor_step else None
-        self._background = np.empty((self.true_cam.height, self.true_cam.width, 3), dtype=np.uint8)
-        self._down: np.ndarray | None = None
-        self._horizon_edges: np.ndarray | None = None
+        self.picture_client = picture_client
+        self._painter = PaintedPictureMaker() if picture_client is None else None
 
-    def _paint_background(self, pose: Pose, t_true: int) -> np.ndarray:
-        # The Provisional background is a pinhole horizon through the true mount.
-        cam = self.true_cam
-        down = r_ned_body(pose.attitude(t_true))[2] @ cam.rotation()
-        if not np.array_equal(down, self._down):
-            across = down[2] + down[0] * (np.arange(cam.width) - cam.cx) / cam.f_px
-            down_rows = down[1] * (np.arange(cam.height) - cam.cy) / cam.f_px
-            edges = across[[0, -1], None] + down_rows >= 0
-            first, last = edges
-            mixed = first != last
-            if self._horizon_edges is None:
-                lo, hi = 0, cam.height
-            else:
-                # Repaint mixed rows and any row whose solid colour changed.
-                changed = np.flatnonzero(mixed | np.any(edges != self._horizon_edges, axis=0))
-                if not changed.size:
-                    self._down = down
-                    return self._background.copy()
-                lo, hi = int(changed[0]), int(changed[-1]) + 1
-            mixed_rows = np.flatnonzero(mixed)
-            image = self._background
-            if mixed_rows.size:
-                start, end = int(mixed_rows[0]), int(mixed_rows[-1]) + 1
-                image[lo:start] = _BACKGROUND_RGB[int(first[lo])]
-                image[end:hi] = _BACKGROUND_RGB[int(first[hi - 1])]
-                is_ground = across + down_rows[start:end, None] >= 0
-                image[start:end] = _BACKGROUND_RGB[is_ground.astype(np.uint8)]
-            else:
-                image[lo:hi] = _BACKGROUND_RGB[first[lo:hi].astype(np.uint8), None]
-            self._horizon_edges = edges
-            self._down = down
-        return self._background.copy()
-
-    def _scene_ellipses(
+    def _scene_objects(
         self,
         k: int,
-        frame: Frame,
-        pose: Pose,
+        pose: PicturePose,
+        r_ned_b: np.ndarray,
         scene: Sequence[Trajectory],
         t_true: int,
-    ) -> tuple[_Ellipse | None, list[_Ellipse]]:
-        cam = self.true_cam
+    ) -> tuple[Ellipse | None, list[Ellipse], list[PictureObject]]:
         cfg = self.config
         window = self.in_dropout_window(t_true)
         misses = (
@@ -250,32 +193,30 @@ class PictureCamera(SyntheticCamera):
         )
         target = None
         visible = []
-        for obj, truth, miss in zip(scene, frame.truth.objects, misses, strict=True):
-            if truth.center_px is None or truth.depth_m is None:
+        show = []
+        for obj, miss in zip(scene, misses, strict=True):
+            if not obj.present(t_true):
                 continue
-            u, v = truth.center_px
-            w = cam.f_px * obj.width_m / truth.depth_m
-            h = cam.f_px * obj.height_m / truth.depth_m
-            if cam.distorted:
-                projected = self.project(pose, obj.position(t_true), t_true)
-                assert projected is not None  # The harness truth had a projected centre.
-                _, _, w, h = cam.distort_box(*projected[0], w, h)
-            if not (math.isfinite(w) and math.isfinite(h) and w / 2 > 0 and h / 2 > 0):
-                continue
-            ellipse = _Ellipse(u, v, w, h)
+            north, east, down = (float(value) for value in obj.position(t_true))
+            shape = PictureObject(
+                obj.name, (north, east, down), float(obj.width_m), float(obj.height_m)
+            )
+            ellipse = project_ellipse(self.true_cam, r_ned_b, pose.pos_ned, shape)
             if obj.name == self.target:
                 target = ellipse
             if not window and not miss:
-                visible.append(ellipse)
-        if not window:
-            visible.extend(_Ellipse(*box.center, box.w, box.h) for box in self._clutter(k))
-        return target, visible
+                show.append(shape)
+                if ellipse is not None:
+                    visible.append(ellipse)
+        if self.picture_client is None and not window:
+            visible.extend(Ellipse(*box.center, box.w, box.h) for box in self._clutter(k))
+        return target, visible, show
 
     def _record(
         self,
         packet: packets.DetectionPacket,
-        target: _Ellipse | None,
-        painted: list[_Ellipse],
+        target: Ellipse | None,
+        painted: list[Ellipse],
         paint_ms: float,
         sensor_ms: float,
         detect_pack_ms: float,
@@ -316,10 +257,15 @@ class PictureCamera(SyntheticCamera):
             return frame
         t_true = frame.t_true_ms
         assert t_true is not None  # SyntheticCamera supplies the instant the picture shows.
-        target, painted = self._scene_ellipses(k, frame, pose, scene, t_true)
-        image = self._paint_background(pose, t_true)
-        for ellipse in painted:
-            ellipse.paint(image)
+        north, east, down = (float(value) for value in pose.pos_ned)
+        picture_pose = PicturePose((north, east, down), (pose.roll, pose.pitch, pose.yaw))
+        r_ned_b = picture_rotation(picture_pose)
+        target, painted, show = self._scene_objects(k, picture_pose, r_ned_b, scene, t_true)
+        if self.picture_client is not None:
+            image = self.picture_client.frame(k, t_true, picture_pose, show)
+        else:
+            assert self._painter is not None
+            image = self._painter.paint(self.true_cam, r_ned_b, painted)
         painted_at = time.perf_counter()
         if self.sensor is not None:
             image, _ = self.sensor.apply(image, seed=self.seed, frame=k)

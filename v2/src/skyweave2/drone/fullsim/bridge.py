@@ -28,8 +28,9 @@ import numpy as np
 
 from skyweave2.drone.fullsim.forces import Environment, ForceModel, Wind, Wrench
 from skyweave2.drone.fullsim.frames import cross3, quat_to_rot
-from skyweave2.drone.fullsim.json_backend import JsonBackendSocket, encode_state
+from skyweave2.drone.fullsim.json_backend import JsonBackendSocket, ServoPacket, encode_state
 from skyweave2.drone.fullsim.model import VehicleModel
+from skyweave2.drone.fullsim.picture_service import PictureServer
 from skyweave2.drone.fullsim.rigid_body import Plant, PlantState
 
 DEFAULT_PHYSICS_HZ = 1200
@@ -122,11 +123,13 @@ class SimBridge:
     on_sample: Callable[[Sample], None] | None = None
     counters: BridgeCounters = field(default_factory=BridgeCounters)
     step_gate: AbstractContextManager[object] | None = None
+    picture_service: PictureServer | None = None
 
     def __post_init__(self) -> None:
         self._sock = JsonBackendSocket(self.instance)
         self._last_count: int | None = None
         self._last_reply: bytes | None = None
+        self._pending: ServoPacket | None = None
 
     def _reply(self, sample: Sample) -> bytes:
         s = sample.state
@@ -144,7 +147,14 @@ class SimBridge:
 
     def poll(self, timeout_s: float = 0.1) -> Sample | None:
         """Handle at most one servo packet. Returns the step's sample, if one ran."""
-        packet = self._sock.recv(timeout_s)
+        pictures = self.picture_service
+        if pictures is not None:
+            pictures.poll()
+        held = pictures is not None and pictures.held
+        if self._pending is not None and not held:
+            packet, self._pending = self._pending, None
+        else:
+            packet = self._sock.recv(timeout_s)
         if packet is None:
             return None
         c = self.counters
@@ -152,6 +162,12 @@ class SimBridge:
         if last is not None and packet.frame_count == last and self._last_reply is not None:
             c.duplicates += 1
             self._sock.send(self._last_reply)
+            return None
+        if held:
+            # SITL waits for this step's reply. Keep the request so it can
+            # resume immediately on release even before its next retry.
+            if self._pending is None:
+                self._pending = packet
             return None
         # Receive outside the gate. A repeat can be answered without moving time.
         with self.step_gate if self.step_gate is not None else nullcontext():
@@ -173,8 +189,14 @@ class SimBridge:
 
     def serve(self, stop: threading.Event) -> None:
         """Serve until ``stop`` is set."""
+        # When pictures are enabled, bound the UDP wait before servicing TCP again.
+        timeout_s = 0.1 if self.picture_service is None else 0.001
         while not stop.is_set():
-            self.poll(0.1)
+            self.poll(timeout_s)
 
     def close(self) -> None:
-        self._sock.close()
+        try:
+            self._sock.close()
+        finally:
+            if self.picture_service is not None:
+                self.picture_service.close()

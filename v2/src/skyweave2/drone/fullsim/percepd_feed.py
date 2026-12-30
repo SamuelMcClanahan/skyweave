@@ -12,6 +12,7 @@ from typing import TypedDict
 import numpy as np
 
 from skyweave2.drone.camera import CameraModel
+from skyweave2.drone.fullsim.picture_painter import BALLOON_RGB as BALLOON_RGB
 from skyweave2.drone.fullsim.world import FrameRecord, TruthBox, World, red_pixels
 from skyweave2.drone.packets import FLIGHT_GRID_HEIGHT, FLIGHT_GRID_WIDTH, Box, DetectionPacket
 from skyweave2.drone.percepd.detect import Backend, Detection
@@ -22,7 +23,6 @@ from skyweave2.drone.percepd.sources import EndOfSource, Frame, SourceError
 MIN_FOUND = 0.95
 MAX_MEDIAN_PX = 3.0
 MAX_WORST_PX = 10.0
-BALLOON_RGB = (230, 20, 20)
 
 
 def _capture_ms(frame: FrameRecord) -> int:

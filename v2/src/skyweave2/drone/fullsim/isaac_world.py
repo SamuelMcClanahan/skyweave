@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from skyweave2.drone.camera import CameraModel
 from skyweave2.drone.fullsim.balloon import BalloonModel
 from skyweave2.drone.fullsim.bridge import Simulator
 from skyweave2.drone.fullsim.forces import Environment, Wind
@@ -40,18 +41,25 @@ from skyweave2.drone.fullsim.frames import (
     enu_to_ned,
     frd_to_flu,
     ned_to_enu,
+    quat_from_euler,
+    quat_ned_frd_to_enu_flu,
+    quat_to_rot,
     rot_to_quat,
     usd_camera_optics,
     usd_camera_rotation,
 )
+from skyweave2.drone.fullsim.isaac_plant import CAMERA_PATH, IsaacPlant
 from skyweave2.drone.fullsim.model import VehicleModel
-from skyweave2.drone.fullsim.scene_usd import exposure
+from skyweave2.drone.fullsim.picture_service import PictureObject, PicturePose
+from skyweave2.drone.fullsim.scene_usd import build_scene, exposure
 from skyweave2.drone.fullsim.scenes import SceneSpec
 from skyweave2.drone.fullsim.sensor import SensorModel
 from skyweave2.drone.fullsim.world import FrameRecord, World, red_centre, sim_camera
 
 BALLOON_PATH = "/World/balloon"
 GROUND_PATH = "/World/ground"  # made by isaac_plant
+PICTURE_CAMERA_PATH = "/World/picture_camera"
+PICTURE_OBJECTS_PATH = "/World/picture_objects"
 BALLOON_COLOUR = (0.85, 0.05, 0.05)
 
 # The smoke run's limits (README, "GPU day", step 2). Provisional: set before any
@@ -96,6 +104,23 @@ def _smooth_ball(radius: float) -> tuple[np.ndarray, np.ndarray, list[int], list
     return radius * normals, normals, [4] * len(faces), [v for face in faces for v in face]
 
 
+def _balloon_skin(stage: Any, path: str, radius: float) -> Any:
+    """Smooth render mesh with the balloon material, shared by both cameras."""
+    from pxr import Gf, UsdGeom, Vt
+
+    points, normals, counts, indices = _smooth_ball(radius)
+    skin = UsdGeom.Mesh.Define(stage, path)
+    skin.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points.astype(np.float32)))
+    skin.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(normals.astype(np.float32)))
+    skin.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    skin.CreateFaceVertexCountsAttr(counts)
+    skin.CreateFaceVertexIndicesAttr(indices)
+    skin.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    skin.CreateDisplayColorAttr([Gf.Vec3f(*BALLOON_COLOUR)])
+    _balloon_material(stage, skin.GetPrim())
+    return skin
+
+
 def add_balloon_prim(
     stage: Any, model: BalloonModel, pos_enu: np.ndarray, *, air_density: float
 ) -> None:
@@ -104,7 +129,7 @@ def add_balloon_prim(
     Two children: a sphere that only collides, and a smooth mesh that only shows. The
     renderer draws a USD sphere as a coarse polygon, 3 px too narrow at 6 m (SIM-F42).
     """
-    from pxr import Gf, Sdf, UsdGeom, UsdPhysics, Vt
+    from pxr import Gf, Sdf, UsdGeom, UsdPhysics
 
     radius = model.diameter_m / 2.0
     xf = UsdGeom.Xform.Define(stage, BALLOON_PATH)
@@ -117,16 +142,7 @@ def add_balloon_prim(
     collider.MakeInvisible()
     UsdPhysics.CollisionAPI.Apply(collider.GetPrim())
 
-    points, normals, counts, indices = _smooth_ball(radius)
-    skin = UsdGeom.Mesh.Define(stage, BALLOON_PATH + "/skin")
-    skin.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(points.astype(np.float32)))
-    skin.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(normals.astype(np.float32)))
-    skin.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
-    skin.CreateFaceVertexCountsAttr(counts)
-    skin.CreateFaceVertexIndicesAttr(indices)
-    skin.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
-    skin.CreateDisplayColorAttr([Gf.Vec3f(*BALLOON_COLOUR)])
-    _balloon_material(stage, skin.GetPrim())
+    _balloon_skin(stage, BALLOON_PATH + "/skin", radius)
 
     UsdPhysics.RigidBodyAPI.Apply(prim)
     # PhysX reads disableGravity at first play, before the runtime RigidPrim
@@ -199,52 +215,53 @@ class IsaacBalloonBody:
         return enu_to_ned(np.asarray(positions.numpy()[0], dtype=float) - self._origin_enu)
 
 
+def _lens_attributes(camera: CameraModel) -> dict[str, Any]:
+    from pxr import Gf
+
+    lens = "omni:lensdistortion:opencvPinhole:"
+    k1, k2, p1, p2, k3 = (float(c) for c in camera.dist)  # OpenCV order ([V-D11])
+    # [C2] counts from the first pixel centre. RTX counts from the image
+    # corner (checked with a target on the optical axis, SIM-F42).
+    return {
+        lens + "fx": float(camera.f_px), lens + "fy": float(camera.f_px),
+        lens + "cx": float(camera.cx) + 0.5, lens + "cy": float(camera.cy) + 0.5,
+        lens + "k1": k1, lens + "k2": k2, lens + "p1": p1, lens + "p2": p2, lens + "k3": k3,
+        lens + "k4": 0.0, lens + "k5": 0.0, lens + "k6": 0.0,
+        lens + "imageSize": Gf.Vec2i(int(camera.width), int(camera.height)),
+    }  # fmt: skip
+
+
 class IsaacCamera:
-    """The flight camera on the vehicle: the lens of a ``CameraModel``, pictures on demand."""
+    """An RTX camera with the lens of a ``CameraModel``, with pictures on demand."""
 
     WARM_UP_RENDERS = 60
 
-    def __init__(self, camera: Any, *, pos_b: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> None:
+    def __init__(
+        self,
+        camera: CameraModel,
+        *,
+        pos_b: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        path: str = CAMERA_PATH,
+    ) -> None:
         import carb
         from isaacsim.sensors.experimental.rtx import CameraSensor, RtxCamera
-        from pxr import Gf, UsdGeom
-
-        from skyweave2.drone.fullsim.isaac_plant import CAMERA_PATH
 
         self.model = camera
-        lens = "omni:lensdistortion:opencvPinhole:"
-        k1, k2, p1, p2, k3 = (float(c) for c in camera.dist)  # OpenCV order ([V-D11])
-        # [C2] counts from the first pixel centre. RTX counts from the image
-        # corner (checked with a target on the optical axis, SIM-F42).
-        attributes = {
-            lens + "fx": float(camera.f_px), lens + "fy": float(camera.f_px),
-            lens + "cx": float(camera.cx) + 0.5, lens + "cy": float(camera.cy) + 0.5,
-            lens + "k1": k1, lens + "k2": k2, lens + "p1": p1, lens + "p2": p2, lens + "k3": k3,
-            lens + "k4": 0.0, lens + "k5": 0.0, lens + "k6": 0.0,
-            lens + "imageSize": Gf.Vec2i(int(camera.width), int(camera.height)),
-        }  # fmt: skip
         translation = frd_to_flu(np.asarray(pos_b, dtype=float))[None]
         orientation = rot_to_quat(usd_camera_rotation(np.asarray(camera.r_body_cam)))[None]
         self._camera = RtxCamera(
-            CAMERA_PATH,
+            path,
             schemas=["OmniLensDistortionOpenCvPinholeAPI"],
-            attributes=attributes,
+            attributes=_lens_attributes(camera),
             translations=translation,
             orientations=orientation,
         )
         prim = self._camera.prims[0]
         prim.GetAttribute("omni:lensdistortion:model").Set("opencvPinhole")
-        # The camera is a child of the vehicle. The constructor also writes a world
-        # pose, so the local pose is written once more (SIM-F36).
+        # For the attached camera this is relative to the vehicle. The
+        # constructor also writes a world pose, so set the local pose (SIM-F36).
         self._camera.set_local_poses(translations=translation, orientations=orientation)
-        # The OpenCV schema controls projection (SIM-F42). Keep USD optics
-        # consistent for readers that ignore the schema.
-        focal, h_aperture, v_aperture = usd_camera_optics(camera.f_px, camera.width, camera.height)
-        usd = UsdGeom.Camera(prim)
-        usd.CreateFocalLengthAttr().Set(float(focal))
-        usd.CreateHorizontalApertureAttr().Set(float(h_aperture))
-        usd.CreateVerticalApertureAttr().Set(float(v_aperture))
-        usd.CreateClippingRangeAttr().Set(Gf.Vec2f(0.02, 5000.0))
+        self._write_usd_optics(camera)
         # Exposure gain belongs to sensor.py. Raw levels vary with light (SIM-F42).
         carb.settings.get_settings().set("/rtx/post/histogram/enabled", False)
         # Reinhard preserves the shadow detail on the underside of the balloon.
@@ -253,6 +270,29 @@ class IsaacCamera:
             self._camera, resolution=(int(camera.height), int(camera.width)), annotators=["rgb"]
         )
         self.renders = 0
+
+    def _write_usd_optics(self, camera: CameraModel) -> None:
+        from pxr import Gf, UsdGeom
+
+        # The OpenCV schema controls projection (SIM-F42). Keep USD optics
+        # consistent for readers that ignore the schema.
+        focal, h_aperture, v_aperture = usd_camera_optics(camera.f_px, camera.width, camera.height)
+        usd = UsdGeom.Camera(self._camera.prims[0])
+        usd.CreateFocalLengthAttr().Set(float(focal))
+        usd.CreateHorizontalApertureAttr().Set(float(h_aperture))
+        usd.CreateVerticalApertureAttr().Set(float(v_aperture))
+        usd.CreateClippingRangeAttr().Set(Gf.Vec2f(0.02, 5000.0))
+
+    def set_lens(self, camera: CameraModel) -> None:
+        if camera != self.model:
+            prim = self._camera.prims[0]
+            for name, value in _lens_attributes(camera).items():
+                prim.GetAttribute(name).Set(value)
+            self._write_usd_optics(camera)
+            self.model = camera
+
+    def set_pose(self, position: np.ndarray, orientation: np.ndarray) -> None:
+        self._camera.set_local_poses(translations=position[None], orientations=orientation[None])
 
     def capture(self) -> np.ndarray:
         """Render now and return the picture, ``(height, width, 3)`` ``uint8``.
@@ -274,6 +314,77 @@ class IsaacCamera:
         raise RuntimeError(f"the camera gave no picture in {self.WARM_UP_RENDERS} renders")
 
 
+def picture_camera_transform(
+    origin_enu: np.ndarray, camera: CameraModel, pose: PicturePose
+) -> tuple[np.ndarray, np.ndarray]:
+    """ENU translation and wxyz USD camera orientation at the capture pose ([X5])."""
+    position = origin_enu + ned_to_enu(pose.pos_ned)
+    body_enu = quat_ned_frd_to_enu_flu(quat_from_euler(*pose.attitude_rpy))
+    rotation = quat_to_rot(body_enu) @ usd_camera_rotation(camera.rotation())
+    return position, rot_to_quat(rotation)
+
+
+def picture_object_transform(
+    origin_enu: np.ndarray, obj: PictureObject
+) -> tuple[np.ndarray, tuple[float, float, float]]:
+    """Set the ENU centre and scale of an upright unit-radius ellipsoid."""
+    radius = obj.width_m / 2.0
+    return origin_enu + ned_to_enu(obj.pos_ned), (radius, radius, obj.height_m / 2.0)
+
+
+class IsaacPictureMaker:
+    """Provisional [X18] scene view from a free camera at the past capture pose.
+
+    The picture shows the configured scene and the red ellipsoids requested by
+    the harness. The PhysX vehicle's collision box is invisible. This route
+    creates no physical balloon body, and the ellipsoids have no colliders.
+    """
+
+    def __init__(
+        self, spec: SceneSpec, origin_enu: Callable[[], np.ndarray], *, assets: Path | None = None
+    ) -> None:
+        import omni.usd
+        from pxr import UsdGeom
+
+        self._stage = omni.usd.get_context().get_stage()
+        build_scene(self._stage, spec, ground_path=GROUND_PATH, assets=assets)
+        UsdGeom.Scope.Define(self._stage, PICTURE_OBJECTS_PATH)
+        self._origin_enu = origin_enu
+        self._camera: IsaacCamera | None = None
+        self._objects: dict[str, tuple[Any, Any, Any]] = {}
+        self._visible: set[str] = set()
+
+    def make(
+        self, camera: CameraModel, pose: PicturePose, objects: Sequence[PictureObject]
+    ) -> np.ndarray:
+        from pxr import Gf, UsdGeom
+
+        if self._camera is None:
+            self._camera = IsaacCamera(camera, path=PICTURE_CAMERA_PATH)
+        else:
+            self._camera.set_lens(camera)
+        origin = self._origin_enu()
+        self._camera.set_pose(*picture_camera_transform(origin, camera, pose))
+
+        visible = {obj.name for obj in objects}
+        for name in self._visible - visible:
+            self._objects[name][0].MakeInvisible()
+        for obj in objects:
+            if obj.name not in self._objects:
+                path = f"{PICTURE_OBJECTS_PATH}/object_{len(self._objects)}"
+                skin = _balloon_skin(self._stage, path, 1.0)
+                xf = UsdGeom.Xformable(skin.GetPrim())
+                self._objects[obj.name] = (skin, xf.AddTranslateOp(), xf.AddScaleOp())
+            skin, translate, scale = self._objects[obj.name]
+            position, radii = picture_object_transform(origin, obj)
+            translate.Set(Gf.Vec3d(*(float(value) for value in position)))
+            scale.Set(Gf.Vec3f(*radii))
+            if obj.name not in self._visible:
+                skin.MakeVisible()
+        self._visible = visible
+        return self._camera.capture()
+
+
 def build_world(
     app: Any,
     model: VehicleModel,
@@ -293,9 +404,6 @@ def build_world(
     """Vehicle, scene, balloon and camera in one stage, ready to step. ``assets`` as in
     ``scene_usd.build_scene``."""
     import omni.usd
-
-    from skyweave2.drone.fullsim.isaac_plant import IsaacPlant
-    from skyweave2.drone.fullsim.scene_usd import build_scene
 
     env = env or Environment()
     camera = sim_camera()

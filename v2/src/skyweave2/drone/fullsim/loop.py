@@ -8,7 +8,7 @@ also supports the Provisional painted camera and percepd ([X14]).
 Wind goes to the fullsim force model. ``plant.json`` records the vehicle,
 variation, FC settings and any local bridge counters. ``pass.json`` records
 the true approach around the committed pass. ``detect.json`` summarizes the
-packets and stage times for a painted run.
+packets and stage times for a picture run.
 Provisional timed SIM_* changes ([X15]) use the harness's SERIAL0 pilot link
 and are recorded in ``faults.json`` with FC ``STATUSTEXT`` messages seen after
 the first write.
@@ -21,7 +21,7 @@ import json
 import math
 import threading
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -41,9 +41,10 @@ from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import known_sim_params, load_model
 from skyweave2.drone.fullsim.percepd_feed import RedBlobBackend
 from skyweave2.drone.fullsim.picture_camera import PictureCamera, PictureRuntime
+from skyweave2.drone.fullsim.picture_service import PictureClient, PictureError
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
 from skyweave2.drone.fullsim.variation import Variation, apply_variation
-from skyweave2.drone.harness.camera_sim import CameraSimConfig, with_bench_timing
+from skyweave2.drone.harness.camera_sim import CameraSimConfig, mount_with_error, with_bench_timing
 from skyweave2.drone.harness.environment import CONE_X
 from skyweave2.drone.harness.environment import Wind as HarnessWind
 from skyweave2.drone.harness.scenarios import FLTMODE_PARAMS, Script, World
@@ -58,6 +59,8 @@ from skyweave2.drone.sitl import PilotLink, SitlInstance
 PLANT_NAME = "fullsim-reference"
 PICTURE_WALL_SCALE = 8.0
 """Provisional wall-clock allowance multiplier for painted-picture runs."""
+RENDERED_WALL_SCALE = 40.0
+"""Provisional wall-clock allowance multiplier for bridge-rendered pictures."""
 
 _PARAM_RETRY_MS = 250
 _PARAM_MAX_ATTEMPTS = 4
@@ -120,9 +123,13 @@ class PlantSpec:
             not isinstance(fault, Fault) for fault in self.faults
         ):
             raise ValueError("faults must be a tuple of Fault values")
-        if self.pictures not in (None, "painted"):
-            raise ValueError(f"pictures must be None or 'painted', got {self.pictures!r}")
-        if self.pictures is not None and self.external:
+        if self.pictures not in (None, "painted", "rendered"):
+            raise ValueError(
+                f"pictures must be None, 'painted' or 'rendered', got {self.pictures!r}"
+            )
+        if self.pictures == "rendered" and not self.external:
+            raise ValueError("pictures must be used with --external for rendered pictures")
+        if self.pictures == "painted" and self.external:
             raise ValueError("painted pictures are unavailable with --external")
         if self.detector not in ("red", "onnx"):
             raise ValueError(f"detector must be 'red' or 'onnx', got {self.detector!r}")
@@ -146,7 +153,7 @@ class PlantSpec:
             if self.detector_model is None:
                 raise ValueError("--detector onnx needs --model PATH")
             if self.pictures is None:
-                raise ValueError("--detector onnx needs --pictures painted")
+                raise ValueError("--detector onnx needs --pictures painted or rendered")
         if self.detector == "red" and self.detector_model is not None:
             raise ValueError("--model requires --detector onnx")
         if self.sitl_params is not None:
@@ -229,7 +236,9 @@ class PlantSpec:
         """Provisional wall-clock allowance multiplier for this plant."""
         if self.wall_scale is not None:
             return self.wall_scale
-        return PICTURE_WALL_SCALE if self.pictures is not None else 1.0
+        if self.pictures == "rendered":
+            return RENDERED_WALL_SCALE
+        return PICTURE_WALL_SCALE if self.pictures == "painted" else 1.0
 
 
 def _target_bearing_deg(world: World) -> float | None:
@@ -588,12 +597,13 @@ class FullsimLoop(ClosedLoop):
 
     Start an external bridge on the same instance, with the same vehicle,
     variation and ``--physics-hz``. The bridge must also supply the world's wind.
-    The loop records the declared settings without checking the other process.
+    The loop records the declared plant settings. With rendered pictures it
+    also negotiates the true camera with the other process.
     """
 
     def __init__(self, spec: RunSpec, plant: PlantSpec) -> None:
         if plant.pictures is not None and spec.seed_set is not SeedSet.PROBE:
-            raise ValueError("painted pictures require probe seeds")
+            raise ValueError("picture runs require probe seeds")
         if plant.faults and spec.seed_set is not SeedSet.PROBE:
             raise ValueError("timed faults require probe seeds")
         super().__init__(spec)
@@ -657,7 +667,8 @@ class FullsimLoop(ClosedLoop):
         self.sim: Simulator | None = None
         self.bridge: SimBridge | None = None
         self.bridge_counters: BridgeCounters | None = None
-        self.picture_gate = threading.Lock() if plant.pictures is not None else None
+        self.picture_gate = threading.Lock() if plant.pictures == "painted" else None
+        self.picture_client: PictureClient | None = None
         self.picture_runtime: PictureRuntime | None = None
         self.detector_model_sha256: str | None = None
         if plant.pictures is not None:
@@ -812,6 +823,7 @@ class FullsimLoop(ClosedLoop):
             sensor_step=self.plant_spec.sensor_step,
             nominal=self.world.camera_model,
             t0_ms=t0_ms,
+            picture_client=self.picture_client,
         )
 
     def _start_camera(self, t: int) -> None:
@@ -833,6 +845,17 @@ class FullsimLoop(ClosedLoop):
     def _deliver_frame(self, t: int) -> None:
         # Truth is already available when the harness calls this. Hold the bridge
         # through delivery so the FC cannot advance while this frame is processed.
+        if self.picture_client is not None:
+            try:
+                super()._deliver_frame(t)
+            except BaseException:
+                # Preserve the delivery error if the service has already gone away.
+                with suppress(PictureError):
+                    self.picture_client.release()
+                raise
+            else:
+                self.picture_client.release()
+            return
         with self.picture_gate if self.picture_gate is not None else nullcontext():
             super()._deliver_frame(t)
 
@@ -870,7 +893,16 @@ class FullsimLoop(ClosedLoop):
 
     def run(self) -> RunResult:
         """Fly through the harness and record the plant settings."""
-        result = super().run() if self.sim is None else self._run_reference(self.sim)
+        if self.plant_spec.pictures == "rendered":
+            true_cam = mount_with_error(
+                self.world.camera_model, self.world.camera.boresight_error_rad
+            )
+            self.picture_client = PictureClient(self.spec.instance, true_cam)
+        try:
+            result = super().run() if self.sim is None else self._run_reference(self.sim)
+        finally:
+            if self.picture_client is not None:
+                self.picture_client.close()
         self._write_plant()
         self._write_faults()
         self._write_pass(result)
@@ -930,6 +962,8 @@ class FullsimLoop(ClosedLoop):
             )
             if self.detector_model_sha256 is not None:
                 doc["detector_model_sha256"] = self.detector_model_sha256
+        if self.picture_client is not None:
+            doc["picture_service"] = self.picture_client.hello
         if self.plant_spec.sitl_params:
             doc["sitl_params"] = {
                 name: float(value)

@@ -50,6 +50,7 @@ from typing import Any
 from skyweave2.drone.fullsim.bridge import DEFAULT_PHYSICS_HZ, SimBridge, Simulator
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import VehicleModel, known_sim_params, load_model
+from skyweave2.drone.fullsim.picture_service import PictureError, PictureServer, picture_port
 from skyweave2.drone.fullsim.rigid_body import Plant, ReferencePlant
 from skyweave2.drone.fullsim.variation import Variation, apply_variation
 
@@ -308,7 +309,7 @@ def _loop(args: argparse.Namespace) -> int:
     )[0].spec
     try:
         result = run_fullsim(spec, plant_spec)
-    except BackendError as exc:
+    except (BackendError, PictureError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     plant = json.loads(
@@ -454,17 +455,20 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "readiness",
         ),
     )
-    p.add_argument("--scene", default="field/overcast", help="camera checks: place/light")
+    p.add_argument("--scene", default="field/overcast", help="serve or camera checks: place/light")
     p.add_argument(
         "--out", default=None, help="camera checks, loop, sweep or readiness: output directory"
     )
     p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
     p.add_argument("--model", type=Path, help="percepd-check or loop: YOLOX ONNX model path")
-    p.add_argument("--pictures", choices=("painted",), help="loop: camera picture source")
+    p.add_argument(
+        "--pictures", nargs="?", const=True, choices=("painted", "rendered"),
+        help="serve: enable picture service; loop: choose painted or rendered",
+    )
     p.add_argument("--detector", choices=("red", "onnx"), default="red", help="loop: detector")
     p.add_argument(
         "--no-sensor-step", dest="sensor_step", action="store_false",
-        help="loop: skip the sensor step on painted pictures",
+        help="loop: skip the sensor step on pictures",
     )
     p.add_argument(
         "--plan", default=None, metavar="FILE", help="sweep or readiness: plan YAML"
@@ -586,6 +590,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--no-land", action="store_true", help="check: end in the air (XF-8)")
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
+    if args.pictures is not None:
+        if args.command == "serve" and args.pictures is not True:
+            p.error("serve --pictures takes no value")
+        if args.command == "loop" and args.pictures is True:
+            p.error("loop --pictures needs painted or rendered")
+        if args.command not in ("serve", "loop"):
+            p.error("--pictures is available with serve and loop")
     if args.speedup is None:
         args.speedup = 4.0 if args.command in ("sweep", "readiness") else 5.0
     if args.instance is None:
@@ -601,9 +612,15 @@ def main(argv: list[str] | None = None) -> int:
         return _sweep(args)
     if args.command == "readiness":
         return _readiness(args)
+    scene_spec = None
     if args.command == "serve":
         try:
             model = _serve_model(args)
+            if args.pictures and args.plant == "isaac":
+                from skyweave2.drone.fullsim.scenes import SceneSpec
+
+                place, _, light = args.scene.partition("/")
+                scene_spec = SceneSpec(place=place, light=light, seed=args.seed)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -645,16 +662,40 @@ def main(argv: list[str] | None = None) -> int:
             rows = compare(reference, Simulator(model, plant, physics_hz=args.physics_hz))
             print(format_rows(rows))
             return 0 if all(r.ok for r in rows) else 1
+        maker = None
+        if args.pictures:
+            if scene_spec is not None:
+                from skyweave2.drone.fullsim.isaac_world import IsaacPictureMaker
+
+                maker = IsaacPictureMaker(
+                    scene_spec, plant.origin_enu,
+                    assets=None if args.assets is None else Path(args.assets),
+                )  # fmt: skip
+                kind, scene = "isaac", args.scene
+            else:
+                from skyweave2.drone.fullsim.picture_painter import PaintedPictureMaker
+
+                maker = PaintedPictureMaker()
+                kind, scene = "painted", "painted-horizon"
         sim = Simulator(model, plant, wind=_wind(args), physics_hz=args.physics_hz)
         bridge = SimBridge(sim, instance=args.instance)
-        print(f"serving {model.name} ({args.plant} plant) on UDP {bridge._sock.port}", flush=True)
         try:
+            endpoint = f"UDP {bridge._sock.port}"
+            if maker is not None:
+                bridge.picture_service = PictureServer(
+                    maker, kind=kind, scene=scene, instance=args.instance
+                )
+                endpoint += f" and picture TCP {picture_port(args.instance)}"
+            print(f"serving {model.name} ({args.plant} plant) on {endpoint}", flush=True)
             bridge.serve(threading.Event())
         except KeyboardInterrupt:
             pass
         finally:
             bridge.close()
-        print(json.dumps(vars(bridge.counters)))
+        counters = asdict(bridge.counters)
+        if bridge.picture_service is not None:
+            counters["pictures"] = asdict(bridge.picture_service.counters)
+        print(json.dumps(counters))
         return 0
 
     return _run(app, job)
