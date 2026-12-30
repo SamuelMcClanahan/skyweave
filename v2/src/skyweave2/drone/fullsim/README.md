@@ -433,17 +433,20 @@ log for that.
 
 ### 4. The loop in PhysX, and pictures into percepd
 
-Built on 2026-12-29 (SIM-D22) and not run on a GPU machine yet. On the host:
+Built and first run on 2026-12-29 (SIM-D22, SIM-F52). On the host:
 
 ```bash
-cd v2 && docker/isaac/loop.sh cone_x_tmotor ~/loop-physx --speedup 0.3
+cd v2 && docker/isaac/loop.sh cone_x_tmotor ~/loop-physx
 ```
 
 `loop.sh` starts `serve --plant isaac` in the container and `loop --external`
-on the host, as `fly.sh` does for the check. PhysX took about 3 s for each
-simulated second in SIM-F45, and the harness's wall-clock limit follows
-`--speedup`, so give a `--speedup` that the machine can keep (XF-31). Read
-`plant.json`, `pass.json` and the scorecard together.
+on the host, as `fly.sh` does for the check. The flight of SIM-F52 (S2, seed
+1) landed and passed at `--speedup 1`, at about a fifth of real time, and a
+second flight gave the same digits. The harness's wall-clock limit follows
+`--speedup`; if a slower machine hits it, give a lower `--speedup` (XF-31).
+More arguments of `loop` go after the output folder, for example
+`--camera-fps 30 --camera-latency-ms 700`. Read `plant.json`, `pass.json` and
+the scorecard together.
 
 In the container, the rendered pictures through percepd:
 
@@ -453,8 +456,9 @@ In the container, the rendered pictures through percepd:
 ```
 
 It ends with status 1 and a `FAIL:` line when the balloon is not found or the
-boxes are off (clause [X13]). Whether Isaac Sim's Python has all that the
-`percepd` path imports is not known until this runs (XF-30).
+boxes are off (clause [X13]). All 13 scenes passed on 2026-12-29 (SIM-F52);
+`docker/isaac/run.sh` with the same arguments runs it from the host, and
+`--assets /work/assets` gives the forest its tree models.
 
 ### 5. Not built yet
 
@@ -556,6 +560,7 @@ boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
 - **XF-24** In a 5 m/s wind that is not from behind, one seed of S2 gains and
   loses the lock 15 times and never commits; the two seeds with the wind from
   behind pass with misses near 0.3 m (SIM-F48). Three flights, no cause found.
+  Found 2026-12-29 (SIM-F54, XF-34): it is the wind from ahead.
 - **XF-25** The loop flies the E1 software with its forward camera and the
   harness's camera boxes on the reference plant. It does not use the pictures,
   the detector, PhysX or the up-looking camera of the cone (E2-D2).
@@ -592,16 +597,23 @@ boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
   sweep's summary counts such runs as `closest_before_commit`. Guidance does
   not move a picture's range forward by the vehicle's own motion since the
   capture. Whether it should is Samuel's decision; nothing is built for it.
+  Flown 2026-12-29 with true positions: the edge sweep (SIM-F53: 108 of 250
+  flights closest before the commit, every flight within 0.21 m) and one
+  PhysX flight at 700 ms (SIM-F52: 0.19 m past at the commit). On this model
+  the commit comes before the balloon while the latency plus one frame period
+  stays under about 600 ms.
 - **XF-30** `percepd-check` on the reference plant proves the chain and not
   the camera: its pictures are the truth box painted red on a plain sky, the
   same for every scene. Seen 2026-12-29 on the Mac: 160 of 160 frames found,
   centre error 0.23 px in the median and 0.57 px at most. The red detector
   joins every red pixel into one box, so a second red thing or a low sun
   (XF-17) moves it. Near the edge of the lens model a truth box can be very
-  large; such frames are left out of the score. The run with rendered
-  pictures and the ONNX option (YOLOX layout, all classes) have not run. The
-  `percepd` path imports OpenCV in places; whether Isaac Sim's Python has it
-  is not known.
+  large; such frames are left out of the score. With rendered pictures all 13
+  scenes pass (SIM-F52): 160 of 160 frames each, a median centre error of 0.3
+  to 0.7 px, but 2.4 px in the field and 1.1 px in the forest with a low sun
+  (limit 3 px). The ONNX option (YOLOX layout, all classes) has not run. The
+  check has the vehicle on the ground and a rising balloon; no flight feeds
+  it yet.
 - **XF-31** The external loop trusts the caller. Nothing checks that the
   bridge process has the same vehicle, variation and physics rate, and a
   world's wind has to be given to `serve` by hand (`plant.json` then says
@@ -611,9 +623,28 @@ boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
   third of real time (SIM-F45) can pass both. `loop.sh` waits 3 minutes for
   the bridge, and a first start with cold shader caches takes longer. A
   second flight against the same `serve` process was tried with a made-up
-  client only (the physics reset, one restart counted), not with SITL.
+  client only (the physics reset, one restart counted), not with SITL. In the
+  flights of SIM-F52 (one seed, calm air, speedup 1, warm caches) none of
+  these limits was hit.
 - **XF-32** Edges of the new grid names. `wind_from_rel_deg` needs `wind_mps`
   in the same grid. A target straight above the start point has no bearing,
   and a relative direction is then refused. The check of a grid's camera
   values against the harness's rules uses the plan's first camera timing
   only. The harness caps the mean latency jitter at 1000 ms.
+- **XF-33** Latency jitter breaks the lock on its own (SIM-F55, 5 seeds a
+  cell). With a mean jitter of 100 ms at 30 frames a second, 2 of 5 flights
+  never commit and 4 of 5 lose the lock at least once, at 200 ms and at
+  400 ms latency. With 300 ms, 4 of 5 never commit in every cell. A steady
+  camera at the same latencies flies the pass every time. The bench record
+  `cubie_cpu_hot` has a jitter of 160 ms. The cause was not examined.
+- **XF-34** A wind from ahead loses the lock with the forward camera
+  (SIM-F54, 5 seeds a cell). From straight ahead 1, 4 and 5 of 5 flights
+  never commit at 3, 4 and 5 m/s; from 45 degrees to either side 1, 1 and 2;
+  from the side and from behind none of 75. The vehicle leans nose-down into
+  the wind, the camera is fixed to the body, and the balloon leaves the top
+  of the picture (seen in one flight). The cone's camera looks up (E2-D2),
+  so this is a result for the E1 software only.
+- **XF-35** The loop in PhysX repeats to the last digit (two flights,
+  SIM-F52), where the reference-plant sweeps repeat an outcome and not its
+  digits (XF-22). Whether the difference is the plant or the flights that run
+  beside each other in a sweep was not examined.
