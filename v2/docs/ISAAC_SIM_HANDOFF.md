@@ -43,7 +43,7 @@ and the errors in it), and flown on Samuel's Mac in the SITL container
 | `readiness` ([X16]) and `configs/fullsim_readiness_e1_touch.yaml` | 23 suites, 73 flights, 40 minutes on the Mac. `ready_in_sim` is false: 10 of 12 judged suites pass; bad frames lose 1 of 5 and the decoys fail with the stand-in detector | SIM-F57 |
 | `serve --pictures`, `loop --external --pictures rendered` ([X18]) | The picture service. Flown with its painted maker; the Isaac maker has not run | SIM-F56, XF-41 |
 | `loop --pictures painted --detector onnx` | percepd's ONNX detector (YOLOX-Tiny) in the loop, one flight: a hit at 0.09 m, the balloon found in 98 % of the frames | SIM-F58 |
-| The process rehearsal ([X17]) | Not built: the implementing model declined the brief. It waits for Samuel | SIM-F56 (7), XF-40 |
+| The process rehearsal ([X17]) | Not built yet: the implementing model declined the brief, and Samuel said the planner may build it | SIM-F56 (7), XF-40 |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
@@ -82,7 +82,7 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    by 0.8 m (XF-39). None has a cause yet.
 10. On the rented machine, with Samuel's yes: the `isaac` picture maker of [X18]
     ("GPU day" step 5 in the README), then the ONNX detector on rendered pictures.
-11. Waiting for Samuel: who builds the process rehearsal [X17], if anyone.
+11. The process rehearsal [X17]: the planner builds it (Samuel, 2026-12-29).
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
@@ -139,4 +139,4 @@ The Onshape assembly (centre of mass, drag areas), the held-out scenes, the
 detector's licence, decisions on clauses [X1] to [X18], the ranges of the first sweep and
 the values of the three new plans, what to do about the late commit of SIM-F50,
 the jitter of SIM-F55 and the headwind of SIM-F54, the suites and limits of the
-readiness plan (SIM-F57), and the process rehearsal ([X17]).
+readiness plan (SIM-F57).
