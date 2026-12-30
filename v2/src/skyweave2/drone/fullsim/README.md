@@ -781,8 +781,10 @@ once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
   the FC reports it; with no GPS fix for 5 s, no compass for 5 s, or one motor
   at 70 % for 3 s the pass still hits and the FC says nothing on the pilot
   link; a barometer 3 m high for 5 s moves the pass to 0.8 m from the centre
-  in 2 of 3 flights. With the "poor" sensor set no flight began (cause not
-  examined). With bad frames (P6) 1 of 5 flights never commits:
+  in 2 of 3 flights. With the "poor" sensor set from the start no flight
+  began: the FC refused the GPS on the ground and never armed. With the poor
+  values written when the search begins, 3 of 3 flights hit (SIM-F59).
+  With bad frames (P6) 1 of 5 flights never commits:
   bursts of dropped frames that outlast the coast limit kill the track, each
   loss costs a new search and a new approve, and that flight lost it six
   times before its budget ran out.

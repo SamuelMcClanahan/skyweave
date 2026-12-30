@@ -207,29 +207,42 @@ suites:
     known: "XF-23: no lock with this timing"
 
   - name: report-sensors-poor
-    what: "touch pass with poor GPS, barometer, compass and IMU errors"
+    # The start has the typical errors of hit-sensors-typical, because the FC's
+    # own GPS checks refuse the poor values on the ground (SIM-F57 (7), SIM-F59).
+    # The poor values arrive when the search begins and stay to the end.
+    what: "touch pass where GPS, barometer, compass and IMU errors turn poor when the search begins"
     scenarios: [S2]
     seeds: 3
     pictures: painted
     detector: red
     sensor_step: false
     values:
-      "sitl:SIM_GPS1_ACC": 6.0
-      "sitl:SIM_GPS1_LAG_MS": 250
-      "sitl:SIM_GPS1_NUMSATS": 6
-      "sitl:SIM_GPS1_NOISE": 3.0
-      "sitl:SIM_GPS1_VERR_X": 0.6
-      "sitl:SIM_GPS1_VERR_Y": 0.6
-      "sitl:SIM_GPS1_VERR_Z": 0.8
-      "sitl:SIM_BARO_RND": 0.35
-      "sitl:SIM_BARO_WCF_FWD": 0.10
-      "sitl:SIM_MAG_MOT_Y": 8.0
+      "sitl:SIM_GPS1_ACC": 2.0
+      "sitl:SIM_GPS1_NOISE": 0.8
+      "sitl:SIM_GPS1_VERR_X": 0.08
+      "sitl:SIM_GPS1_VERR_Y": 0.08
+      "sitl:SIM_GPS1_VERR_Z": 0.12
+      "sitl:SIM_BARO_RND": 0.04
+      "sitl:SIM_BARO_DELAY": 30
       "sitl:SIM_VIB_MOT_MASK": 15
       "sitl:SIM_VIB_FREQ_X": 150
       "sitl:SIM_VIB_FREQ_Y": 150
       "sitl:SIM_VIB_FREQ_Z": 150
-      "sitl:SIM_ACC1_RND": 2.0
-      "sitl:SIM_GYR1_RND": 3.0
+      "sitl:SIM_ACC1_RND": 0.2
+      "sitl:SIM_GYR1_RND": 0.1
+    faults:
+      - "search:SIM_GPS1_ACC=6.0"
+      - "search:SIM_GPS1_LAG_MS=250"
+      - "search:SIM_GPS1_NUMSATS=6"
+      - "search:SIM_GPS1_NOISE=3.0"
+      - "search:SIM_GPS1_VERR_X=0.6"
+      - "search:SIM_GPS1_VERR_Y=0.6"
+      - "search:SIM_GPS1_VERR_Z=0.8"
+      - "search:SIM_BARO_RND=0.35"
+      - "search:SIM_BARO_WCF_FWD=0.10"
+      - "search:SIM_MAG_MOT_Y=8.0"
+      - "search:SIM_ACC1_RND=2.0"
+      - "search:SIM_GYR1_RND=3.0"
     expect: report
 
   - name: report-gps-glitch

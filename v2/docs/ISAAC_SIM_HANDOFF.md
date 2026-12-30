@@ -77,9 +77,10 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    place of the red stand-in; and the loop on the pictures.
 
 9. From the readiness run (SIM-F57): the two failing suites (one bad-frames flight
-   that never commits; the decoys with the stand-in detector, XF-36), the poor
-   sensor set with which no flight began, and the barometer step that moves the pass
-   by 0.8 m (XF-39). None has a cause yet.
+   that never commits, read in SIM-F57 (3); the decoys with the stand-in detector,
+   XF-36) and the barometer step that moves the pass by 0.8 m (XF-39, no cause
+   yet). The poor sensor set is answered: the FC refused it on the ground, and with
+   the values written in the air 3 of 3 flights hit (SIM-F59).
 10. On the rented machine, with Samuel's yes: the `isaac` picture maker of [X18]
     ("GPU day" step 5 in the README), then the ONNX detector on rendered pictures.
 11. The process rehearsal [X17]: the planner builds it (Samuel, 2026-12-29).
