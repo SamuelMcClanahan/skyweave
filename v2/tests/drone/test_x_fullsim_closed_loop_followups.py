@@ -673,3 +673,26 @@ def test_fault_fc_texts_begin_with_the_first_write_and_stop_at_200(
     loop._write_faults()
     report = json.loads((probe_spec.out_dir / "faults.json").read_text(encoding="utf-8"))
     assert report["fc_texts"] == loop.fc_texts
+
+
+def test_fault_pilot_poll_before_the_fc_link_exists_does_not_fail(
+    probe_spec: RunSpec,
+) -> None:
+    """[X15] Provisional: the harness polls the pilot link while it waits for
+    truth, before the FC link relay exists. Seen 2026-12-29: the slow GPS
+    glitch flight ended at once with an AttributeError there."""
+    loop = FullsimLoop(
+        probe_spec,
+        PlantSpec(
+            external=True,
+            faults=(parse_fault(GLITCH),),
+            sitl_params={GPS_X: 0},
+        ),
+    )
+    loop.fc_ids = (11, 12)
+    wire = _PilotWire()
+    loop.pilot = PilotLink(wire, *loop.fc_ids)
+    loop.relay = None  # as ClosedLoop.run leaves it until truth has arrived
+    wire.text("EKF3 IMU0 is using GPS", loop.fc_ids)
+    loop._poll_pilot()
+    assert loop.fc_texts == []

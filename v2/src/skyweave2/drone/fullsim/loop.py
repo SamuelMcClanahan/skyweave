@@ -711,8 +711,10 @@ class FullsimLoop(ClosedLoop):
             ),
             default=None,
         )
+        if first_write_ms is None:
+            return  # also before the FC link exists, when there is no time yet
         t_ms = self._sim_now()
-        if first_write_ms is None or t_ms is None or t_ms < first_write_ms:
+        if t_ms is None or t_ms < first_write_ms:
             return
         for msg in self.pilot.status_texts:
             if len(self.fc_texts) >= _FC_TEXT_LIMIT:
