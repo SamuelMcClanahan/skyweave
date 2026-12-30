@@ -28,6 +28,10 @@
     python -m skyweave2.drone.fullsim percepd-check --seed 1 --out DIR
                                                    simulator pictures through percepd
 
+    python -m skyweave2.drone.fullsim rehearse --scenario S2 --seed 1 --out DIR
+                                                   the real companiond process flies
+                                                   the simulator in real time ([X17])
+
 ``serve`` and ``plant-check`` with ``--plant isaac``, and ``isaac-smoke``, run
 under Isaac Sim's Python. ``check`` runs under this repo's Python 3.10
 environment.
@@ -330,6 +334,60 @@ def _loop(args: argparse.Namespace) -> int:
     return 0 if result.end_reason == END_LANDED and result.replay_ok else 1
 
 
+def _rehearse(args: argparse.Namespace) -> int:
+    """[X17]: 0 when the rehearsal passed, 1 when it ran and did not, 2 when refused."""
+    import signal
+
+    from skyweave2.drone.fullsim.rehearsal import (
+        DEFAULT_CAMERA_FPS,
+        DEFAULT_TIMEOUT_S,
+        RehearsalRefused,
+        RehearsalSpec,
+        run_rehearsal,
+    )
+
+    if args.out is None:
+        print("error: rehearse needs --out DIR", file=sys.stderr)
+        return 2
+    if args.model is not None:
+        print("error: rehearse has the red-blob detector only; no --model", file=sys.stderr)
+        return 2
+
+    def interrupt(*_: object) -> None:  # so SIGTERM stops the children as Ctrl-C does
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        report = run_rehearsal(
+            RehearsalSpec(
+                scenario=args.scenario,
+                seed=args.seed,
+                out_dir=Path(args.out),
+                vehicle=args.vehicle,
+                camera_fps=DEFAULT_CAMERA_FPS if args.camera_fps is None else args.camera_fps,
+                detector=args.detector,
+                sensor_step=args.sensor_step,
+                instance=args.instance,
+                timeout_s=DEFAULT_TIMEOUT_S if args.timeout_s is None else args.timeout_s,
+                physics_hz=args.physics_hz,
+            )
+        )
+    except (RehearsalRefused, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:  # every child is stopped by now; no report is written
+        print("rehearse: interrupted", file=sys.stderr)
+        return 130
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    short = {k: v for k, v in report.items() if k not in ("mission", "operator")}
+    short["mission_states"] = [row["state"] for row in report["mission"]["states"]]
+    print(json.dumps(short, indent=1, sort_keys=True))
+    for problem in report["problems"]:
+        print(f"FAIL: {problem}", file=sys.stderr)
+    return 0 if report["passed"] else 1
+
+
 def _sweep(args: argparse.Namespace) -> int:
     from skyweave2.drone.fullsim.sweep import all_runs_normal, cases, load_plan, run_sweep
 
@@ -453,6 +511,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
             "loop",
             "sweep",
             "readiness",
+            "rehearse",
         ),
     )
     p.add_argument("--scene", default="field/overcast", help="serve or camera checks: place/light")
@@ -465,10 +524,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--pictures", nargs="?", const=True, choices=("painted", "rendered"),
         help="serve: enable picture service; loop: choose painted or rendered",
     )
-    p.add_argument("--detector", choices=("red", "onnx"), default="red", help="loop: detector")
+    p.add_argument(
+        "--detector", choices=("red", "onnx"), default="red", help="loop or rehearse: detector"
+    )
     p.add_argument(
         "--no-sensor-step", dest="sensor_step", action="store_false",
-        help="loop: skip the sensor step on pictures",
+        help="loop or rehearse: skip the sensor step on pictures",
     )
     p.add_argument(
         "--plan", default=None, metavar="FILE", help="sweep or readiness: plan YAML"
@@ -512,7 +573,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--camera-fps",
         type=float,
         default=None,
-        help="loop: camera frame rate in frames per second (> 0)",
+        help="loop or rehearse: camera frame rate in frames per second (> 0)",
     )
     p.add_argument(
         "--camera-latency-ms",
@@ -588,6 +649,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="check or loop: use a running bridge on the same instance",
     )
     p.add_argument("--no-land", action="store_true", help="check: end in the air (XF-8)")
+    p.add_argument(
+        "--timeout-s", type=float, default=None, help="rehearse: wall-clock limit of the run, s"
+    )
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
     if args.pictures is not None:
@@ -600,7 +664,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     if args.speedup is None:
         args.speedup = 4.0 if args.command in ("sweep", "readiness") else 5.0
     if args.instance is None:
-        args.instance = 20 if args.command in ("sweep", "readiness") else 0
+        if args.command == "rehearse":
+            args.instance = 30
+        else:
+            args.instance = 20 if args.command in ("sweep", "readiness") else 0
     return args
 
 
@@ -612,6 +679,8 @@ def main(argv: list[str] | None = None) -> int:
         return _sweep(args)
     if args.command == "readiness":
         return _readiness(args)
+    if args.command == "rehearse":
+        return _rehearse(args)
     scene_spec = None
     if args.command == "serve":
         try:

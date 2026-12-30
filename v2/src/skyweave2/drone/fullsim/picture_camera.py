@@ -70,6 +70,48 @@ class DetectionFrame:
     detect_pack_ms: float
 
 
+def detection_frame(
+    packet: packets.DetectionPacket,
+    true_cam: CameraModel,
+    target: Ellipse | None,
+    painted: Sequence[Ellipse],
+    paint_ms: float,
+    sensor_ms: float,
+    detect_pack_ms: float,
+) -> DetectionFrame:
+    """One frame's [X14] evidence: the packet's boxes against the painted ellipses.
+
+    ``target`` is the target's ellipse through the true camera (``None`` when it
+    is behind the camera), and ``painted`` holds every ellipse in the picture.
+    """
+    width, height = true_cam.width, true_cam.height
+    sx, sy = packets.FLIGHT_GRID_WIDTH / width, packets.FLIGHT_GRID_HEIGHT / height
+    centres = [
+        ((u + 0.5) / sx - 0.5, (v + 0.5) / sy - 0.5)
+        for u, v in (box.center for box in packet.boxes)
+    ]
+    in_view = target is not None and target.wholly_in_view(width, height)
+    error = None
+    found = False
+    if in_view and target is not None:
+        error = min(
+            (math.hypot((u - target.u) * sx, (v - target.v) * sy) for u, v in centres),
+            default=None,
+        )
+        found = any(target is ellipse for ellipse in painted) and any(
+            target.contains(u, v) for u, v in centres
+        )
+    return DetectionFrame(
+        in_view,
+        found,
+        error,
+        sum(not any(ellipse.contains(u, v) for ellipse in painted) for u, v in centres),
+        paint_ms,
+        sensor_ms,
+        detect_pack_ms,
+    )
+
+
 class PictureRuntime:
     """One run's source, percepd, wire receiver and detection evidence."""
 
@@ -221,32 +263,9 @@ class PictureCamera(SyntheticCamera):
         sensor_ms: float,
         detect_pack_ms: float,
     ) -> None:
-        width, height = self.true_cam.width, self.true_cam.height
-        sx, sy = packets.FLIGHT_GRID_WIDTH / width, packets.FLIGHT_GRID_HEIGHT / height
-        centres = [
-            ((u + 0.5) / sx - 0.5, (v + 0.5) / sy - 0.5)
-            for u, v in (box.center for box in packet.boxes)
-        ]
-        in_view = target is not None and target.wholly_in_view(width, height)
-        error = None
-        found = False
-        if in_view and target is not None:
-            error = min(
-                (math.hypot((u - target.u) * sx, (v - target.v) * sy) for u, v in centres),
-                default=None,
-            )
-            found = any(target is ellipse for ellipse in painted) and any(
-                target.contains(u, v) for u, v in centres
-            )
         self.runtime.frames.append(
-            DetectionFrame(
-                in_view,
-                found,
-                error,
-                sum(not any(ellipse.contains(u, v) for ellipse in painted) for u, v in centres),
-                paint_ms,
-                sensor_ms,
-                detect_pack_ms,
+            detection_frame(
+                packet, self.true_cam, target, painted, paint_ms, sensor_ms, detect_pack_ms
             )
         )
 

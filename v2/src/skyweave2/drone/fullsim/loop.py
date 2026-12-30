@@ -20,7 +20,7 @@ import hashlib
 import json
 import math
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -38,7 +38,7 @@ from skyweave2.drone.fullsim.bridge import (
 )
 from skyweave2.drone.fullsim.faults import Fault, FaultScheduler, FaultWrite, wire_value
 from skyweave2.drone.fullsim.forces import Wind
-from skyweave2.drone.fullsim.model import known_sim_params, load_model
+from skyweave2.drone.fullsim.model import VehicleModel, known_sim_params, load_model
 from skyweave2.drone.fullsim.percepd_feed import RedBlobBackend
 from skyweave2.drone.fullsim.picture_camera import PictureCamera, PictureRuntime
 from skyweave2.drone.fullsim.picture_service import PictureClient, PictureError
@@ -54,7 +54,7 @@ from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunResult, RunSpec
 from skyweave2.drone.packets import MissionStatePacket
 from skyweave2.drone.percepd.detect import BackendError
 from skyweave2.drone.recording import Stream, read_records
-from skyweave2.drone.sitl import PilotLink, SitlInstance
+from skyweave2.drone.sitl import PilotLink, SitlInstance, SitlPaths
 
 PLANT_NAME = "fullsim-reference"
 PICTURE_WALL_SCALE = 8.0
@@ -566,21 +566,20 @@ def target_radius_m(world: Any) -> float | None:
         return None
 
 
-def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
-    """Read engaged, commit and pass-end event times from mission records."""
-    recording = getattr(result, "recording", None)
-    if not isinstance(recording, (str, Path)):
-        return None, None, None
+def mission_event_times(
+    packets: Iterable[MissionStatePacket],
+) -> tuple[int | None, int | None, int | None]:
+    """The first engaged, commit and pass-end event times in mission state packets.
+
+    The times are the events' own stamps, on the clock of the companion that
+    made the packets. An error while reading keeps the times already found.
+    """
     engaged_t_ms = None
     commit_t_ms = None
     pass_end_t_ms = None
     try:
-        for record in read_records(recording):
-            if record.stream is not Stream.MISSION_STATE:
-                continue
-            if not isinstance(record.packet, MissionStatePacket):
-                continue
-            for event in record.packet.events:
+        for packet in packets:
+            for event in packet.events:
                 if engaged_t_ms is None and event.name.startswith("engaged:"):
                     engaged_t_ms = int(event.t)
                 if commit_t_ms is None and event.name.startswith("commit:"):
@@ -590,6 +589,58 @@ def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
     except Exception:  # noqa: BLE001 - keep any event times already read
         pass
     return engaged_t_ms, commit_t_ms, pass_end_t_ms
+
+
+def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
+    """Read engaged, commit and pass-end event times from mission records."""
+    recording = getattr(result, "recording", None)
+    if not isinstance(recording, (str, Path)):
+        return None, None, None
+    return mission_event_times(
+        record.packet
+        for record in read_records(recording)
+        if record.stream is Stream.MISSION_STATE
+        and isinstance(record.packet, MissionStatePacket)
+    )
+
+
+def fullsim_sitl_params(
+    model: VehicleModel,
+    physics_hz: int,
+    sitl_params: Mapping[str, float] | None = None,
+) -> dict[str, float]:
+    """The launch defaults a fullsim flight gives SITL ([F1]: a defaults file only).
+
+    In this order, later entries winning: the mode switch, the cone airframe's
+    FC entries, the vehicle model's FC and simulator entries, the run's extra
+    ``SIM_*`` entries, and the physics rate. The closed loop ([X12]) and the
+    process rehearsal ([X17]) both fly these.
+    """
+    extra = {name: float(value) for name, value in FLTMODE_PARAMS.items()}
+    extra.update({name: float(value) for name, value in CONE_X.params.items()})
+    extra.update({name: float(value) for name, value in model.fc_params.items()})
+    extra.update({name: float(value) for name, value in model.sitl_params.items()})
+    extra.update({name: float(value) for name, value in (sitl_params or {}).items()})
+    extra["SIM_RATE_HZ"] = float(physics_hz)
+    return extra
+
+
+def fullsim_sitl(
+    sitl_paths: SitlPaths,
+    *,
+    instance: int,
+    speedup: float,
+    extra_params: Mapping[str, float],
+) -> SitlInstance:
+    """SITL on the JSON backend with the given launch defaults."""
+    return SitlInstance(
+        sitl_paths,
+        instance=instance,
+        speedup=speedup,
+        model="JSON",
+        frame_file=None,
+        extra_params=extra_params,
+    )
 
 
 class FullsimLoop(ClosedLoop):
@@ -860,18 +911,9 @@ class FullsimLoop(ClosedLoop):
             super()._deliver_frame(t)
 
     def _extra_params(self) -> dict[str, float]:
-        extra = {name: float(value) for name, value in FLTMODE_PARAMS.items()}
-        extra.update({name: float(value) for name, value in CONE_X.params.items()})
-        extra.update({name: float(value) for name, value in self.model.fc_params.items()})
-        extra.update({name: float(value) for name, value in self.model.sitl_params.items()})
-        extra.update(
-            {
-                name: float(value)
-                for name, value in (self.plant_spec.sitl_params or {}).items()
-            }
+        return fullsim_sitl_params(
+            self.model, self.plant_spec.physics_hz, self.plant_spec.sitl_params
         )
-        extra["SIM_RATE_HZ"] = float(self.plant_spec.physics_hz)
-        return extra
 
     def _fc_settings(self) -> dict[str, float]:
         return {
@@ -882,12 +924,10 @@ class FullsimLoop(ClosedLoop):
 
     def sitl_instance(self) -> SitlInstance:
         """SITL on the JSON backend, with fullsim's FC and sensor defaults."""
-        return SitlInstance(
+        return fullsim_sitl(
             self.spec.sitl_paths,
             instance=self.spec.instance,
             speedup=self.spec.speedup,
-            model="JSON",
-            frame_file=None,
             extra_params=self._extra_params(),
         )
 
@@ -1056,7 +1096,10 @@ __all__ = [
     "PlantSpec",
     "Variation",
     "apply_variation",
+    "fullsim_sitl",
+    "fullsim_sitl_params",
     "hit_report",
+    "mission_event_times",
     "pass_report",
     "plant_wind",
     "run_fullsim",
