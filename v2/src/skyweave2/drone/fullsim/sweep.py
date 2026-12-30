@@ -25,7 +25,11 @@ import yaml
 
 from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
 from skyweave2.drone.harness.batch import plan_seeds, versions
-from skyweave2.drone.harness.camera_sim import BENCH_TIMING_20261221
+from skyweave2.drone.harness.camera_sim import (
+    BENCH_TIMING_20261221,
+    CameraSimConfig,
+    with_bench_timing,
+)
 from skyweave2.drone.harness.environment import Wind as HarnessWind
 from skyweave2.drone.harness.scorecard import END_LANDED, p95
 from skyweave2.drone.harness.seeds import ALL_SCENARIOS, SeedSet
@@ -51,7 +55,11 @@ _COM_FIELDS = {
 }
 NUMERIC_AXES = _SCALE_FIELDS + tuple(_COM_FIELDS) + ("wind_mps",)
 CAMERA_AXES = ("camera_fps", "camera_latency_ms")
-GRID_AXES = NUMERIC_AXES + CAMERA_AXES
+CAMERA_JITTER_AXES = (
+    "camera_latency_jitter_ms",
+    "camera_latency_jitter_max_ms",
+)
+GRID_AXES = NUMERIC_AXES + CAMERA_AXES + CAMERA_JITTER_AXES + ("wind_from_rel_deg",)
 MAX_GRID_CASES = 256
 
 # Provisional: the sweep assumes gusts are 10 % of steady wind and settle in 2 s.
@@ -167,7 +175,7 @@ class Case:
         return self.values
 
     def plant_spec(self, seed: int) -> PlantSpec:
-        """Build the plant for a run seed; wind direction is drawn from that seed."""
+        """Build the plant; absent relative wind direction is drawn from the seed."""
         scales = {}
         for name in _SCALE_FIELDS:
             value = self.values.get(name)
@@ -179,14 +187,22 @@ class Case:
 
         wind_mps = self.values.get("wind_mps")
         replace_wind = "wind_mps" in self.values and wind_mps is not None
+        wind_from_rel_deg = self.values.get("wind_from_rel_deg")
+        if wind_from_rel_deg is not None and not replace_wind:
+            raise ValueError("wind_from_rel_deg requires wind_mps")
         wind: HarnessWind | None = None
         if replace_wind:
             speed = float(wind_mps)
             if not math.isfinite(speed) or speed < 0.0:
                 raise ValueError(f"wind_mps must be finite and >= 0, got {speed!r}")
             if speed > 0.0:
-                rng = np.random.default_rng([_uint32(seed), _WIND_DIRECTION_STREAM])
-                from_deg = float(rng.uniform(0.0, 360.0))
+                if wind_from_rel_deg is None:
+                    rng = np.random.default_rng(
+                        [_uint32(seed), _WIND_DIRECTION_STREAM]
+                    )
+                    from_deg = float(rng.uniform(0.0, 360.0))
+                else:
+                    from_deg = 0.0  # Resolved against the run's target in FullsimLoop.
                 wind = HarnessWind(
                     speed_mps=speed,
                     from_deg=from_deg,
@@ -196,6 +212,10 @@ class Case:
 
         camera_fps = self.values.get("camera_fps")
         camera_latency_ms = self.values.get("camera_latency_ms")
+        camera_latency_jitter_ms = self.values.get("camera_latency_jitter_ms")
+        camera_latency_jitter_max_ms = self.values.get(
+            "camera_latency_jitter_max_ms"
+        )
         return PlantSpec(
             vehicle=self.vehicle,
             variation=Variation(
@@ -207,8 +227,23 @@ class Case:
             camera_latency_ms=(
                 None if camera_latency_ms is None else float(camera_latency_ms)
             ),
+            camera_latency_jitter_ms=(
+                None
+                if camera_latency_jitter_ms is None
+                else float(camera_latency_jitter_ms)
+            ),
+            camera_latency_jitter_max_ms=(
+                None
+                if camera_latency_jitter_max_ms is None
+                else float(camera_latency_jitter_max_ms)
+            ),
             wind=wind,
             replace_wind=replace_wind,
+            wind_from_rel_deg=(
+                None
+                if wind_from_rel_deg is None
+                else float(wind_from_rel_deg)
+            ),
         )
 
     def to_obj(self) -> dict[str, Any]:
@@ -371,6 +406,15 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
                 raise ValueError(
                     f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
                 )
+            if name in CAMERA_JITTER_AXES and value < 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
+                )
+            if name == "wind_from_rel_deg" and not 0.0 <= value < 360.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must lie in [0, 360) degrees, "
+                    f"got {raw_value!r}"
+                )
             if name in _SCALE_FIELDS and value <= 0.0:
                 raise ValueError(
                     f"grid axis {name!r} value must be > 0, got {raw_value!r}"
@@ -392,7 +436,53 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
         raise ValueError(
             f"grid case product {product} exceeds the maximum of {MAX_GRID_CASES}"
         )
+    names = {name for name, _ in parsed}
+    if "wind_from_rel_deg" in names and "wind_mps" not in names:
+        raise ValueError(
+            "grid axis 'wind_from_rel_deg' requires 'wind_mps' in the same grid"
+        )
     return GridSpec(label=label, source=source, values=tuple(parsed))
+
+
+def _check_grid_camera(grid: GridSpec | None, timing: str | None) -> None:
+    """Refuse a grid whose effective camera timing CameraSimConfig rejects."""
+    if grid is None:
+        return
+    base = CameraSimConfig()
+    if timing is not None:
+        base = with_bench_timing(base, timing)
+    values = dict(grid.values)
+    fields = {
+        "camera_fps": "fps",
+        "camera_latency_ms": "latency_ms",
+        "camera_latency_jitter_ms": "latency_jitter_ms",
+        "camera_latency_jitter_max_ms": "latency_jitter_max_ms",
+    }
+    defaults = (
+        base.fps,
+        base.latency_ms,
+        base.latency_jitter_ms,
+        base.latency_jitter_max_ms,
+    )
+    choices = [
+        values.get(grid_name, (default,))
+        for grid_name, default in zip(fields, defaults, strict=True)
+    ]
+    for combination in itertools.product(*choices):
+        updates = {
+            field: value
+            for field, value in zip(fields.values(), combination, strict=True)
+        }
+        try:
+            replace(base, **updates)
+        except ValueError as exc:
+            detail = ", ".join(
+                f"{grid_name}={value:g}"
+                for grid_name, value in zip(fields, combination, strict=True)
+            )
+            raise ValueError(
+                f"grid camera combination ({detail}) is invalid: {exc}"
+            ) from exc
 
 
 def plan_from_obj(doc: Any) -> SweepPlan:
@@ -468,6 +558,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         if entry in camera_timing:
             raise ValueError(f"duplicate camera timing {entry!r}")
         camera_timing.append(entry)
+    _check_grid_camera(grid, camera_timing[0])
 
     return SweepPlan(
         schema=SCHEMA,
@@ -959,6 +1050,7 @@ def run_sweep(
 
 __all__ = [
     "CAMERA_AXES",
+    "CAMERA_JITTER_AXES",
     "GRID_AXES",
     "NUMERIC_AXES",
     "WIND_CHANGE_TIME_S",

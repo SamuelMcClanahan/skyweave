@@ -171,6 +171,8 @@ def _loop(args: argparse.Namespace) -> int:
             camera_fps=args.camera_fps,
             camera_latency_ms=args.camera_latency_ms,
             external=args.external,
+            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
+            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
         ),
     )
     plant = json.loads(
@@ -274,6 +276,18 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=float,
         default=None,
         help="loop: camera latency in milliseconds (>= 0)",
+    )
+    p.add_argument(
+        "--camera-latency-jitter-ms",
+        type=float,
+        default=None,
+        help="loop: mean camera latency jitter in milliseconds (>= 0)",
+    )
+    p.add_argument(
+        "--camera-latency-jitter-max-ms",
+        type=float,
+        default=None,
+        help="loop: maximum camera latency jitter in milliseconds (>= 0)",
     )
     p.add_argument("--speedup", type=float, default=None)
     p.add_argument("--seed", type=int, required=True, help="seed of the gusts or loop run")

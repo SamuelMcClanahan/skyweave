@@ -1,0 +1,20 @@
+# Every range below is an assumption to be confirmed by the owner.
+# Nothing in this file is Measured.
+
+schema: skyweave.fullsim.sweep/1
+name: camera_edge
+vehicle: cone_x_tmotor
+law: pure_pursuit
+scenarios: [S2]
+seeds_per_case: 10
+random_cases: 0
+axes: {}
+
+camera_timing: [null]
+
+grid:
+  label: Provisional
+  source: "the grid values are the planner's choice and wait for the owner's word"
+  values:
+    camera_fps: [10, 5, 3, 2]
+    camera_latency_ms: [200, 300, 400, 500, 600, 700]

@@ -71,7 +71,11 @@ def test_x12_external_loop_keeps_the_sitl_launch_and_records_the_declaration(
         "camera_timing": settings.camera_timing,
         "camera_fps": settings.camera_fps,
         "camera_latency_ms": settings.camera_latency_ms,
+        "camera_latency_jitter_ms": None,
+        "camera_latency_jitter_max_ms": None,
         "wind": reference.world.wind.to_obj(),
+        "target_bearing_deg": reference.target_bearing_deg,
+        "wind_from_rel_deg": None,
         "fc_params": {
             k: v for k, v in reference_sitl.extra_params.items() if not k.startswith("SIM_")
         },

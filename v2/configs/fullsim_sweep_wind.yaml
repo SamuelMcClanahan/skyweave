@@ -1,0 +1,20 @@
+# Every range below is an assumption to be confirmed by the owner.
+# Nothing in this file is Measured.
+
+schema: skyweave.fullsim.sweep/1
+name: wind
+vehicle: cone_x_tmotor
+law: pure_pursuit
+scenarios: [S2]
+seeds_per_case: 5
+random_cases: 0
+axes: {}
+
+camera_timing: [null]
+
+grid:
+  label: Provisional
+  source: "the grid values are the planner's choice and wait for the owner's word"
+  values:
+    wind_mps: [3, 4, 5]
+    wind_from_rel_deg: [0, 45, 90, 135, 180, 225, 270, 315]
