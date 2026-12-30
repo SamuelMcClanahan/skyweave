@@ -15,7 +15,7 @@ import math
 import multiprocessing
 import subprocess
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -151,6 +151,9 @@ class SweepPlan:
     axes: tuple[AxisSpec, ...]
     camera_timing: tuple[str | None, ...]
     grid: GridSpec | None = None
+    pictures: str | None = None
+    detector: str | None = None
+    sensor_step: bool | None = None
 
     def to_obj(self) -> dict[str, Any]:
         out = {
@@ -166,6 +169,12 @@ class SweepPlan:
         }
         if self.grid is not None:
             out["grid"] = self.grid.to_obj()
+        if self.pictures is not None:
+            out["pictures"] = self.pictures
+        if self.detector is not None:
+            out["detector"] = self.detector
+        if self.sensor_step is not None:
+            out["sensor_step"] = self.sensor_step
         return out
 
 
@@ -177,6 +186,9 @@ class Case:
     values: Mapping[str, float | None]
     camera_timing: str | None
     vehicle: str
+    pictures: str | None = None
+    detector: str | None = None
+    sensor_step: bool | None = None
 
     @property
     def axis_values(self) -> Mapping[str, float | None]:
@@ -257,6 +269,9 @@ class Case:
                 if wind_from_rel_deg is None
                 else float(wind_from_rel_deg)
             ),
+            pictures=self.pictures,
+            detector="red" if self.detector is None else self.detector,
+            sensor_step=True if self.sensor_step is None else self.sensor_step,
             sitl_params=sitl_params or None,
         )
 
@@ -343,6 +358,35 @@ def _label_source(raw: Mapping[str, Any], where: str) -> tuple[str, str]:
     if not isinstance(source, str) or not source.strip():
         raise ValueError(f"{where}: source must be a non-empty string")
     return label, source
+
+
+def _picture_options(
+    raw: Mapping[str, Any], where: str
+) -> tuple[str | None, str | None, bool | None]:
+    """Return explicitly present picture settings without changing legacy plans."""
+    pictures = raw.get("pictures") if "pictures" in raw else None
+    if "pictures" in raw and pictures != "painted":
+        raise ValueError(
+            f"{where}: pictures must be 'painted' when set, got {pictures!r}"
+        )
+
+    detector = raw.get("detector") if "detector" in raw else None
+    if "detector" in raw:
+        if detector == "onnx":
+            raise ValueError(
+                f"{where}: detector 'onnx' is refused in a plan for now"
+            )
+        if detector != "red":
+            raise ValueError(
+                f"{where}: detector must be 'red' when set, got {detector!r}"
+            )
+
+    sensor_step = raw.get("sensor_step") if "sensor_step" in raw else None
+    if "sensor_step" in raw and not isinstance(sensor_step, bool):
+        raise ValueError(
+            f"{where}: sensor_step must be a boolean, got {sensor_step!r}"
+        )
+    return pictures, detector, sensor_step
 
 
 def _axis_spec(name: Any, raw: Any) -> AxisSpec:
@@ -534,7 +578,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         "axes",
         "camera_timing",
     }
-    expected = required | {"grid"}
+    expected = required | {"grid", "pictures", "detector", "sensor_step"}
     unknown = set(doc) - expected
     missing = required - set(doc)
     if unknown or missing:
@@ -546,6 +590,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
     name = _required_string(doc, "name")
     vehicle = _required_string(doc, "vehicle")
     law = _required_string(doc, "law")
+    pictures, detector, sensor_step = _picture_options(doc, "sweep plan")
 
     raw_scenarios = doc["scenarios"]
     if not isinstance(raw_scenarios, list) or not raw_scenarios:
@@ -605,6 +650,9 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         axes=axes,
         camera_timing=tuple(camera_timing),
         grid=grid,
+        pictures=pictures,
+        detector=detector,
+        sensor_step=sensor_step,
     )
 
 
@@ -654,35 +702,28 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
     seed = _uint32(seed)
     base = _base_values(plan)
     first_camera = plan.camera_timing[0]
-    out = [
-        Case(
-            name="nominal",
-            values=dict(base),
-            camera_timing=first_camera,
+
+    def case(name: str, values: Mapping[str, float | None], camera_timing: str | None) -> Case:
+        return Case(
+            name=name,
+            values=values,
+            camera_timing=camera_timing,
             vehicle=plan.vehicle,
+            pictures=plan.pictures,
+            detector=plan.detector,
+            sensor_step=plan.sensor_step,
         )
+
+    out = [
+        case("nominal", dict(base), first_camera)
     ]
     for axis in plan.axes:
         for bound, value in (("low", axis.low), ("high", axis.high)):
             values = dict(base)
             values[axis.name] = value
-            out.append(
-                Case(
-                    name=f"{axis.name}-{bound}",
-                    values=values,
-                    camera_timing=first_camera,
-                    vehicle=plan.vehicle,
-                )
-            )
+            out.append(case(f"{axis.name}-{bound}", values, first_camera))
     for timing in plan.camera_timing[1:]:
-        out.append(
-            Case(
-                name=_camera_case_name(timing),
-                values=dict(base),
-                camera_timing=timing,
-                vehicle=plan.vehicle,
-            )
-        )
+        out.append(case(_camera_case_name(timing), dict(base), timing))
     if plan.grid is not None:
         value_lists = [values for _, values in plan.grid.values]
         for index, combination in enumerate(
@@ -691,14 +732,7 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
             values = dict(base)
             for (name, _), value in zip(plan.grid.values, combination, strict=True):
                 values[name] = value
-            out.append(
-                Case(
-                    name=f"grid-{index:03d}",
-                    values=values,
-                    camera_timing=first_camera,
-                    vehicle=plan.vehicle,
-                )
-            )
+            out.append(case(f"grid-{index:03d}", values, first_camera))
 
     rng = np.random.default_rng([seed, _RANDOM_CASE_STREAM])
     for index in range(1, plan.random_cases + 1):
@@ -712,19 +746,12 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
                 )
             values[axis.name] = value
         timing = plan.camera_timing[int(rng.integers(0, len(plan.camera_timing)))]
-        out.append(
-            Case(
-                name=f"random-{index:03d}",
-                values=values,
-                camera_timing=timing,
-                vehicle=plan.vehicle,
-            )
-        )
+        out.append(case(f"random-{index:03d}", values, timing))
     return out
 
 
 def plan_id(
-    plan: SweepPlan,
+    plan: Any,
     seed: int,
     versions: Mapping[str, str],
     git_revision: str,
@@ -914,21 +941,59 @@ def _instance_free(instance: int) -> bool:
         return False
 
 
-def _run_task(task: _Task, fallback_start: int) -> RunRow:
+def _run_task(
+    task: _Task,
+    fallback_start: int,
+    runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+) -> RunRow:
+    active_runner = run_fullsim if runner is None else runner
+    check_instance = active_runner is run_fullsim
     attempts = 0
     while True:
         attempts += 1
         instance = _WORKER_INSTANCE if _WORKER_INSTANCE is not None else task.spec.instance
-        if not _instance_free(instance):
+        if check_instance and not _instance_free(instance):
             instance = free_instance(start=fallback_start, stop=fallback_start + 40)
         spec = replace(task.spec, instance=instance)
         try:
-            result = run_fullsim(spec, task.plant)
+            result = active_runner(spec, task.plant)
         except Exception as exc:  # noqa: BLE001 - a raised run is one failed row
             return _failed_row(task, exc)
         if attempts < 2 and result.end_reason.startswith(_RETRYABLE):
             continue
         return _row_from_result(task, result)
+
+
+def _run_tasks(
+    tasks: Sequence[_Task],
+    *,
+    jobs: int,
+    instance_base: int,
+    runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+) -> list[RunRow]:
+    """Run sweep tasks in the shared worker pool and retain failure rows."""
+    if not tasks:
+        return []
+    rows: list[RunRow] = []
+    ctx = multiprocessing.get_context("spawn")
+    counter = ctx.Value("i", 0)
+    fallback = instance_base + jobs + 10
+    with ProcessPoolExecutor(
+        max_workers=jobs,
+        mp_context=ctx,
+        initializer=_init_worker,
+        initargs=(counter, instance_base),
+    ) as pool:
+        futures = {
+            pool.submit(_run_task, task, fallback, runner): task for task in tasks
+        }
+        for future in as_completed(futures):
+            task = futures[future]
+            try:
+                rows.append(future.result())
+            except Exception as exc:  # noqa: BLE001 - keep the remaining runs
+                rows.append(_failed_row(task, exc))
+    return rows
 
 
 def _ordered_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> list[RunRow]:
@@ -1195,29 +1260,11 @@ def run_sweep(
                     )
                 )
 
-    rows: list[RunRow] | None = None
-    if tasks:
-        rows = []
-        ctx = multiprocessing.get_context("spawn")
-        counter = ctx.Value("i", 0)
-        fallback = instance_base + jobs + 10
-        with ProcessPoolExecutor(
-            max_workers=jobs,
-            mp_context=ctx,
-            initializer=_init_worker,
-            initargs=(counter, instance_base),
-        ) as pool:
-            futures = {
-                pool.submit(_run_task, task, fallback): task for task in tasks
-            }
-            for future in as_completed(futures):
-                task = futures[future]
-                try:
-                    rows.append(future.result())
-                except Exception as exc:  # noqa: BLE001 - keep the remaining runs
-                    rows.append(_failed_row(task, exc))
-    if rows is None:
-        rows = []
+    rows = _run_tasks(
+        tasks,
+        jobs=jobs,
+        instance_base=instance_base,
+    )
 
     ordered = _ordered_rows(plan, rows)
     write_results_csv(

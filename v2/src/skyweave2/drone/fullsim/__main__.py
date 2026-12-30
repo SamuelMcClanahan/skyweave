@@ -18,6 +18,9 @@
     python -m skyweave2.drone.fullsim sweep --plan FILE --seed 1 --out DIR
                                                    assumption sweep with probe seeds
 
+    python -m skyweave2.drone.fullsim readiness --plan FILE --seed 1 --out DIR
+                                                   named readiness suites with probe seeds
+
     python -m skyweave2.drone.fullsim isaac-smoke --scene field/overcast --out DIR
                                                    vehicle, scene, balloon and camera
                                                    in Isaac Sim; pictures and a report
@@ -363,6 +366,73 @@ def _sweep(args: argparse.Namespace) -> int:
     return 0 if all_runs_normal(Path(args.out) / "results.csv") else 1
 
 
+def _readiness(args: argparse.Namespace) -> int:
+    from skyweave2.drone.fullsim.readiness import (
+        list_suites,
+        load_plan,
+        run_readiness,
+    )
+
+    if args.plan is None:
+        print("error: readiness needs --plan FILE", file=sys.stderr)
+        return 2
+    try:
+        plan = load_plan(args.plan)
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    suite_names = (
+        None
+        if not args.suite
+        else [name for group in args.suite for name in group]
+    )
+    if (
+        args.seed < 0
+        or args.seed >= 2**32
+        or args.jobs < 1
+        or not math.isfinite(args.speedup)
+        or args.speedup <= 0
+    ):
+        print(
+            "error: --seed must be a 32-bit unsigned int, --jobs must be >= 1 "
+            "and --speedup must be > 0",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        planned = list_suites(plan, suite_names)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.list:
+        print(json.dumps(planned, indent=1, sort_keys=True))
+        return 0
+    if args.out is None:
+        print("error: readiness needs --out DIR unless --list is used", file=sys.stderr)
+        return 2
+
+    from skyweave2.drone.sitl import ensure_sitl
+
+    try:
+        sitl_paths = ensure_sitl()
+        report = run_readiness(
+            plan,
+            seed=args.seed,
+            out=Path(args.out),
+            jobs=args.jobs,
+            speedup=args.speedup,
+            sitl_paths=sitl_paths,
+            instance_base=args.instance,
+            suites=suite_names,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=1, sort_keys=True, allow_nan=False))
+    return 1 if args.strict and not report["ready_in_sim"] else 0
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     from skyweave2.drone.guidance import LAWS
     from skyweave2.drone.harness.seeds import ALL_SCENARIOS
@@ -370,11 +440,20 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="python -m skyweave2.drone.fullsim")
     p.add_argument(
         "command",
-        choices=("check", "serve", "plant-check", "isaac-smoke", "percepd-check", "loop", "sweep"),
+        choices=(
+            "check",
+            "serve",
+            "plant-check",
+            "isaac-smoke",
+            "percepd-check",
+            "loop",
+            "sweep",
+            "readiness",
+        ),
     )
     p.add_argument("--scene", default="field/overcast", help="camera checks: place/light")
     p.add_argument(
-        "--out", default=None, help="camera checks, loop or sweep: output directory"
+        "--out", default=None, help="camera checks, loop, sweep or readiness: output directory"
     )
     p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
     p.add_argument("--model", type=Path, help="percepd-check or loop: YOLOX ONNX model path")
@@ -384,9 +463,27 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--no-sensor-step", dest="sensor_step", action="store_false",
         help="loop: skip the sensor step on painted pictures",
     )
-    p.add_argument("--plan", default=None, metavar="FILE", help="sweep: plan YAML")
-    p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
-    p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")
+    p.add_argument(
+        "--plan", default=None, metavar="FILE", help="sweep or readiness: plan YAML"
+    )
+    p.add_argument(
+        "--list", action="store_true", help="sweep or readiness: print without flying"
+    )
+    p.add_argument(
+        "--jobs", type=int, default=4, help="sweep or readiness: parallel SITL workers"
+    )
+    p.add_argument(
+        "--suite",
+        action="append",
+        nargs="+",
+        metavar="NAME",
+        help="readiness: fly only the named suite (repeatable)",
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="readiness: exit 1 when ready_in_sim is false",
+    )
     p.add_argument("--assets", default=None, metavar="DIR",
                    help="isaac: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
     p.add_argument("--seconds", type=float, default=2.0, help="camera checks: simulated time")
@@ -474,9 +571,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
     if args.speedup is None:
-        args.speedup = 4.0 if args.command == "sweep" else 5.0
+        args.speedup = 4.0 if args.command in ("sweep", "readiness") else 5.0
     if args.instance is None:
-        args.instance = 20 if args.command == "sweep" else 0
+        args.instance = 20 if args.command in ("sweep", "readiness") else 0
     return args
 
 
@@ -486,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         return _loop(args)
     if args.command == "sweep":
         return _sweep(args)
+    if args.command == "readiness":
+        return _readiness(args)
     if args.command == "serve":
         try:
             model = _serve_model(args)
