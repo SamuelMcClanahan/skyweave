@@ -100,6 +100,32 @@ the rest:
   `passed` does not look at the miss, so read `no_miss`, `no_crossing` and
   `closest_max_m` in the summary beside it (XF-27).
 
+Added on 2026-12-29 (decision SIM-D22), Provisional like the rest:
+
+- **[X12], more.** (a) `loop --external`: the same loop against a bridge that
+  already runs in another process (`serve`), on the same instance. With
+  `serve --plant isaac` that is the loop in PhysX. The other process owns the
+  physics: both must be started with the same vehicle, variation and
+  `--physics-hz`, and nothing checks it (XF-31). `plant.json` then says
+  `"plant": "external"`. (b) The sweep's grid takes three more names:
+  `camera_latency_jitter_ms`, `camera_latency_jitter_max_ms`, and
+  `wind_from_rel_deg`, the direction the wind comes from against the bearing
+  from the start point to the target (0 from the target's side, 180 from
+  behind, 90 from the right). Without it the direction is drawn from the seed
+  as before. (c) Each run writes `pass.json` beside `plant.json`, from the
+  run's truth samples: the vehicle's place and speed at the commit, and the
+  closest approach of the whole approach with its time against the commit.
+  The sweep's table and summary carry them (XF-29).
+- **[X13] Pictures into percepd.** `percepd_feed.py`: a simulator frame's
+  picture goes through the unchanged `percepd` pipeline to a [P1] detection
+  packet, on the simulator's clock, and `percepd-check` compares the boxes
+  with the truth boxes: the balloon found in 95 % of the frames where it is
+  wholly in view, a centre error of at most 3 px in the median and 10 px in
+  the worst frame. The detector is `RedBalloonBackend`, the box of the
+  picture's red pixels. It is a stand-in for the simulator's red balloon and
+  is not the flight detector. `--plant reference` paints the balloon on a
+  plain sky and needs no GPU; `--plant isaac` uses the rendered pictures.
+
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
 0.734 kg and the published propeller numbers (SIM-F34). Its `fc_params` hold the
@@ -130,9 +156,23 @@ uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_s
 # the camera grid: 6 frame rates by 6 latencies (SIM-F49)
 uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_camera.yaml --out out/camera --jobs 4
 
+# the follow-up plans (SIM-D22): the edge of the camera grid with 10 seeds,
+# latency jitter, and the wind by direction
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_camera_edge.yaml --out out/camera-edge --jobs 4
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_camera_jitter.yaml --out out/camera-jitter --jobs 4
+uv run python -m skyweave2.drone.fullsim sweep --seed 1 --plan configs/fullsim_sweep_wind.yaml --out out/wind --jobs 4
+
+# the loop against a bridge in another process; start the bridge first
+uv run python -m skyweave2.drone.fullsim serve --plant reference --seed 1 --vehicle cone_x_tmotor --instance 41
+uv run python -m skyweave2.drone.fullsim loop --external --scenario S2 --seed 1 --vehicle cone_x_tmotor --instance 41 --out out/loop-external
+
+# the simulator's pictures through percepd, painted pictures, no GPU and no SITL ([X13])
+uv run python -m skyweave2.drone.fullsim percepd-check --seed 1 --out out/percepd-check
+
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
 uv run pytest tests/drone/test_x_fullsim_loop.py tests/drone/test_x_fullsim_sweep.py   # fast, one slow test
+uv run pytest tests/drone/test_x_fullsim_loop_external.py tests/drone/test_x_fullsim_percepd.py   # fast, one slow test
 uv run pytest tests/drone/test_x_fullsim_sitl.py       # slow, needs SITL
 ```
 
@@ -391,12 +431,35 @@ SIM-F45, SIM-F46): a slow oscillation shows in the rate, a fast one in the motor
 Neither gives the frequency (the samples come at 20 Hz and 10 Hz): read the FC
 log for that.
 
-### 4. Not built yet
+### 4. The loop in PhysX, and pictures into percepd
 
-Feeding the pictures to `percepd` and the detector. The closed loop with the
-intercept code and the sweep runner are built ([X12]), on the reference plant
-and with the harness's camera boxes; they do not use the pictures or PhysX
-yet.
+Built on 2026-12-29 (SIM-D22) and not run on a GPU machine yet. On the host:
+
+```bash
+cd v2 && docker/isaac/loop.sh cone_x_tmotor ~/loop-physx --speedup 0.3
+```
+
+`loop.sh` starts `serve --plant isaac` in the container and `loop --external`
+on the host, as `fly.sh` does for the check. PhysX took about 3 s for each
+simulated second in SIM-F45, and the harness's wall-clock limit follows
+`--speedup`, so give a `--speedup` that the machine can keep (XF-31). Read
+`plant.json`, `pass.json` and the scorecard together.
+
+In the container, the rendered pictures through percepd:
+
+```bash
+./python.sh -m skyweave2.drone.fullsim percepd-check --plant isaac --seed 1 \
+  --vehicle cone_x_tmotor --scene field/overcast --out /work/out/percepd-field-overcast
+```
+
+It ends with status 1 and a `FAIL:` line when the balloon is not found or the
+boxes are off (clause [X13]). Whether Isaac Sim's Python has all that the
+`percepd` path imports is not known until this runs (XF-30).
+
+### 5. Not built yet
+
+The detector in the loop: the closed loop still flies on the harness's camera
+boxes, on either plant. `percepd-check` is an open-loop check of the pictures.
 
 ## Findings (logged, not built around)
 
@@ -513,5 +576,44 @@ yet.
   and less from 2 frames a second, and at 400 ms from 5. At 700 ms and more
   the pass ends 0.2 to 2 m short of the balloon. At 2 frames a second the
   lock drops once in most flights and comes back after about 10 s. At
-  1 frame a second no track is ever confirmed. Why a late picture ends the
-  pass short was not examined.
+  1 frame a second no track is ever confirmed. "Short" is the wrong word:
+  see XF-29.
+- **XF-29** With a late picture the vehicle is not short of the balloon. It
+  has passed it (SIM-F50, read from the recorded runs of the camera grid). The
+  pursuit flies at 2.5 m/s on a picture that is one latency old, so the
+  vehicle is 2.5 m/s times the latency nearer than the picture shows, and the
+  commit needs a picture with the balloon 1.3 m away. At 700 ms the vehicle
+  is 0.1 to 0.9 m past the balloon when the commit arrives, at 1000 ms 0.8 to
+  1.8 m. It came within 0.06 to 0.21 m of the centre in every flight that
+  commits, but before the commit, in `ENGAGED`. The scorecard counts from the
+  commit on, so it reads "no crossing". `pass.json` holds the whole approach:
+  `along_at_commit_m` (negative: past the target) and
+  `closest_minus_commit_ms` (negative: closest before the commit); the
+  sweep's summary counts such runs as `closest_before_commit`. Guidance does
+  not move a picture's range forward by the vehicle's own motion since the
+  capture. Whether it should is Samuel's decision; nothing is built for it.
+- **XF-30** `percepd-check` on the reference plant proves the chain and not
+  the camera: its pictures are the truth box painted red on a plain sky, the
+  same for every scene. Seen 2026-12-29 on the Mac: 160 of 160 frames found,
+  centre error 0.23 px in the median and 0.57 px at most. The red detector
+  joins every red pixel into one box, so a second red thing or a low sun
+  (XF-17) moves it. Near the edge of the lens model a truth box can be very
+  large; such frames are left out of the score. The run with rendered
+  pictures and the ONNX option (YOLOX layout, all classes) have not run. The
+  `percepd` path imports OpenCV in places; whether Isaac Sim's Python has it
+  is not known.
+- **XF-31** The external loop trusts the caller. Nothing checks that the
+  bridge process has the same vehicle, variation and physics rate, and a
+  world's wind has to be given to `serve` by hand (`plant.json` then says
+  `wind_applied_by: external`). `loop.sh` passes its extra arguments to the
+  host side only. The harness starts SITL with a 60 s limit and ends a run on
+  a wall-clock limit that assumes the pace of `--speedup`; PhysX at about a
+  third of real time (SIM-F45) can pass both. `loop.sh` waits 3 minutes for
+  the bridge, and a first start with cold shader caches takes longer. A
+  second flight against the same `serve` process was tried with a made-up
+  client only (the physics reset, one restart counted), not with SITL.
+- **XF-32** Edges of the new grid names. `wind_from_rel_deg` needs `wind_mps`
+  in the same grid. A target straight above the start point has no bearing,
+  and a relative direction is then refused. The check of a grid's camera
+  values against the harness's rules uses the plan's first camera timing
+  only. The harness caps the mean latency jitter at 1000 ms.

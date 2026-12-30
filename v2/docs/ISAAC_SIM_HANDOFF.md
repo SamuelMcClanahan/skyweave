@@ -1,7 +1,8 @@
 # Isaac Sim handoff
 
 Written 2026-12-27, brought up to date on 2026-12-28 after the first run on a
-GPU machine and the first two closed-loop sweeps. It says where things stand and where to look. It decides nothing:
+GPU machine and the first two closed-loop sweeps, and on 2026-12-29 after the
+work of SIM-D22. It says where things stand and where to look. It decides nothing:
 decisions are the `SIM-D` rows in `DRONE_CONTRACTS_D0.md` section 11.7.
 
 ## State
@@ -17,7 +18,16 @@ on a rented L40S (Brev, VM mode):
 | 2b. Real trees | NVIDIA's models with `--assets` | SIM-F44 |
 | 3. Flight check | ArduCopter flies in PhysX as on the reference plant. `cone_x_tmotor` oscillated on both until it got the real FC's gyro filter | SIM-F45 to SIM-F47 |
 | 4. Closed loop and sweep | The E1 touch pass flies on the reference plant (no GPU). First sweep: 96 runs, 73 pass; the slow camera timing and a 5 m/s wind are what fail | SIM-D21, SIM-F48 |
-| 4b. Camera grid | 6 frame rates by 6 latencies, 111 runs. The pass works at 200 ms and less from 2 frames a second and at 400 ms from 5; later than that it ends short of the balloon; at 1 frame a second no track is confirmed | SIM-F49 |
+| 4b. Camera grid | 6 frame rates by 6 latencies, 111 runs. The pass works at 200 ms and less from 2 frames a second and at 400 ms from 5; later than that the commit comes after the vehicle has passed the balloon; at 1 frame a second no track is confirmed | SIM-F49, SIM-F50 |
+
+Built on 2026-12-29 (SIM-D22), checked on the Mac only, not flown yet:
+
+| Part | State |
+| --- | --- |
+| `loop --external` and `docker/isaac/loop.sh` | The closed loop against a bridge in another process (PhysX with `serve --plant isaac`). Fast tests pass. Its slow test and a PhysX flight need the rented machine |
+| `percepd-check` (clause [X13]) | The pictures through `percepd` to [P1] packets, with a stand-in detector for the red balloon. Runs on the Mac with painted pictures. Not run on rendered pictures |
+| Sweep grid: latency jitter, wind direction | Three plans (`fullsim_sweep_camera_edge`, `_camera_jitter`, `_wind`): 250, 65 and 125 runs. Not flown |
+| `pass.json` | The place of the vehicle at the commit and the closest approach of the whole approach, for each run and in the sweep's table (XF-29) |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
@@ -31,8 +41,9 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 3. Done 2026-12-28: the closed loop with the intercept code and the sweep runner
    (`loop.py`, `sweep.py`, clause [X12], SIM-F48). They use the harness's camera boxes
    on the reference plant.
-4. The parts not built: pictures into `percepd`, the detector, the loop in PhysX, and
-   the up-looking pass of E2b (not sanctioned yet).
+4. Built 2026-12-29, not flown: the loop in PhysX and pictures into `percepd` (the
+   table above; "GPU day" step 4 in the README). Not built: the detector in the loop,
+   and the up-looking pass of E2b (not sanctioned yet).
 5. From the first sweep: the camera timing measured on the Cubie's CPU never gets a
    lock (XF-23), and a 5 m/s wind loses it on one seed (XF-24). Samuel has not yet
    confirmed the sweep's ranges (`v2/configs/fullsim_sweep_first.yaml`).
@@ -40,6 +51,12 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    about 3 to 5 pictures a second with no more than 200 to 400 ms from picture to
    box for this pass. The Cubie's CPU gives 0.7 a second at 1334 ms. A run's `passed`
    does not check the miss: read `no_crossing` in the sweep's summary (XF-27).
+7. From SIM-F50 (XF-29): with a latency between 400 and 700 ms and more, the vehicle
+   reaches the balloon during the pursuit, before the commit, because guidance uses an
+   old picture's range as if it were of now. Whether guidance should correct for the
+   vehicle's own motion since the capture is Samuel's decision. Nothing is built for it.
+8. To fly next, on the rented machine with Samuel's yes: the slow tests of the loop,
+   the three new sweeps, `loop.sh`, and `percepd-check --plant isaac`.
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
@@ -49,15 +66,16 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 | World loop, truth boxes, sensor step | `world.py`, `sensor.py` |
 | Force model and the no-GPU plant | `forces.py`, `rigid_body.py` |
 | ArduPilot lock step | `bridge.py`, `json_backend.py` |
-| Closed loop on the simulator, sweep over assumptions | `loop.py`, `sweep.py` |
+| Closed loop on the simulator, sweep over assumptions | `loop.py`, `variation.py`, `sweep.py` |
+| Pictures through `percepd` | `percepd_feed.py` |
 
 ## Read first
 
 1. `CLAUDE.md`: the standing rules.
 2. `fullsim/README.md`: how the parts fit, the clauses, "GPU day", known gaps (`XF-`).
 3. `DRONE_CONTRACTS_D0.md` section 11.7: SIM-D10 and SIM-D13 to SIM-D19 (decisions);
-   SIM-F29 and SIM-F34 to SIM-F49 (what the code rests on, and the runs); SIM-D20 and
-   SIM-D21.
+   SIM-F29 and SIM-F34 to SIM-F50 (what the code rests on, and the runs); SIM-D20 to
+   SIM-D22.
 4. `ISAAC_SIM_SETUP_PLAN.md`: the longer plan. A proposal; it sanctions no work.
 
 ## Traps
@@ -87,4 +105,5 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 ## Waiting on Samuel
 
 The Onshape assembly (centre of mass, drag areas), the held-out scenes, the
-detector's licence, and decisions on clauses [X1] to [X12], and the ranges of the first sweep.
+detector's licence, decisions on clauses [X1] to [X13], the ranges of the first sweep and
+the values of the three new plans, and what to do about the late commit of SIM-F50.
