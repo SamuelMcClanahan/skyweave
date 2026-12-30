@@ -1,20 +1,24 @@
 """Fly the [S0] closed-loop scenarios on fullsim physics ([X12], Provisional).
 
-The flight software, synthetic camera, script and scoring stay in
+The flight software, frame scheduling, script and scoring stay in
 ``ClosedLoop``. ArduPilot uses the JSON backend, with a local bridge on
-``ReferencePlant`` or a bridge started by ``fullsim serve``.
+``ReferencePlant`` or a bridge started by ``fullsim serve``. The local bridge
+also supports the Provisional painted camera and percepd ([X14]).
 
 Wind goes to the fullsim force model. ``plant.json`` records the vehicle,
 variation, FC settings and any local bridge counters. ``pass.json`` records
-the true approach around the committed pass.
+the true approach around the committed pass. ``detect.json`` summarizes the
+packets and stage times for a painted run.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import threading
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -29,15 +33,19 @@ from skyweave2.drone.fullsim.bridge import (
 )
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import load_model
+from skyweave2.drone.fullsim.percepd_feed import RedBlobBackend
+from skyweave2.drone.fullsim.picture_camera import PictureCamera, PictureRuntime
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
 from skyweave2.drone.fullsim.variation import Variation, apply_variation
-from skyweave2.drone.harness.camera_sim import with_bench_timing
+from skyweave2.drone.harness.camera_sim import CameraSimConfig, with_bench_timing
 from skyweave2.drone.harness.environment import CONE_X
 from skyweave2.drone.harness.environment import Wind as HarnessWind
 from skyweave2.drone.harness.scenarios import FLTMODE_PARAMS, Script, World
 from skyweave2.drone.harness.scorecard import TruthSample
+from skyweave2.drone.harness.seeds import SeedSet
 from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunResult, RunSpec
 from skyweave2.drone.packets import MissionStatePacket
+from skyweave2.drone.percepd.detect import BackendError
 from skyweave2.drone.recording import Stream, read_records
 from skyweave2.drone.sitl import SitlInstance
 
@@ -60,8 +68,29 @@ class PlantSpec:
     replace_wind: bool = False
     external: bool = False
     wind_from_rel_deg: float | None = None
+    pictures: str | None = None
+    detector: str = "red"
+    detector_model: Path | None = None
+    sensor_step: bool = True
 
     def __post_init__(self) -> None:
+        if self.pictures not in (None, "painted"):
+            raise ValueError(f"pictures must be None or 'painted', got {self.pictures!r}")
+        if self.pictures is not None and self.external:
+            raise ValueError("painted pictures are unavailable with --external")
+        if self.detector not in ("red", "onnx"):
+            raise ValueError(f"detector must be 'red' or 'onnx', got {self.detector!r}")
+        if not isinstance(self.sensor_step, bool):
+            raise ValueError("sensor_step must be a bool")
+        if self.detector_model is not None and not isinstance(self.detector_model, Path):
+            raise ValueError("detector_model must be a Path")
+        if self.detector == "onnx":
+            if self.detector_model is None:
+                raise ValueError("--detector onnx needs --model PATH")
+            if self.pictures is None:
+                raise ValueError("--detector onnx needs --pictures painted")
+        if self.detector == "red" and self.detector_model is not None:
+            raise ValueError("--model requires --detector onnx")
         if self.camera_fps is not None and (
             isinstance(self.camera_fps, bool)
             or not isinstance(self.camera_fps, (int, float))
@@ -363,6 +392,8 @@ class FullsimLoop(ClosedLoop):
     """
 
     def __init__(self, spec: RunSpec, plant: PlantSpec) -> None:
+        if plant.pictures is not None and spec.seed_set is not SeedSet.PROBE:
+            raise ValueError("painted pictures require probe seeds")
         super().__init__(spec)
         self.plant_spec = plant
         self.target_bearing_deg = _target_bearing_deg(self.world)
@@ -412,6 +443,28 @@ class FullsimLoop(ClosedLoop):
         self.sim: Simulator | None = None
         self.bridge: SimBridge | None = None
         self.bridge_counters: BridgeCounters | None = None
+        self.picture_gate = threading.Lock() if plant.pictures is not None else None
+        self.picture_runtime: PictureRuntime | None = None
+        self.detector_model_sha256: str | None = None
+        if plant.pictures is not None:
+            if plant.detector_model is None:
+                self.picture_runtime = PictureRuntime(RedBlobBackend())
+            else:
+                from skyweave2.drone.percepd.detect import DetectConfig
+                from skyweave2.drone.percepd.layouts import LAYOUTS
+                from skyweave2.drone.percepd.onnx_backend import OnnxBackend
+
+                try:
+                    digest = hashlib.sha256()
+                    with plant.detector_model.open("rb") as model_file:
+                        for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    self.detector_model_sha256 = digest.hexdigest()
+                except OSError as exc:
+                    raise BackendError(f"cannot read detector model: {exc}") from exc
+                self.picture_runtime = PictureRuntime(
+                    OnnxBackend(plant.detector_model, LAYOUTS["yolox"], DetectConfig(), threads=1)
+                )
         if not plant.external:
             self.sim = Simulator(
                 self.model,
@@ -420,6 +473,40 @@ class FullsimLoop(ClosedLoop):
                 physics_hz=plant.physics_hz,
             )
             self.bridge_counters = BridgeCounters()
+
+    def _picture_camera(self, config: CameraSimConfig, t0_ms: int) -> PictureCamera:
+        assert self.picture_runtime is not None
+        return PictureCamera(
+            config,
+            seed=self.spec.seed,
+            runtime=self.picture_runtime,
+            target=self.world.target,
+            sensor_step=self.plant_spec.sensor_step,
+            nominal=self.world.camera_model,
+            t0_ms=t0_ms,
+        )
+
+    def _start_camera(self, t: int) -> None:
+        if self.picture_runtime is None:
+            return super()._start_camera(t)
+        self.camera = self._picture_camera(self.world.camera, t)
+        self._frame_k = 0
+
+    def _apply_dropouts(self) -> None:
+        if self.picture_runtime is None:
+            return super()._apply_dropouts()
+        if len(self.script.dropouts) == self._dropouts_applied or self.camera is None:
+            return
+        windows = tuple((w.start_ms, w.end_ms) for w in self.script.dropouts)
+        config = replace(self.world.camera, dropout_windows_ms=windows)
+        self.camera = self._picture_camera(config, self.camera.t0_ms)
+        self._dropouts_applied = len(windows)
+
+    def _deliver_frame(self, t: int) -> None:
+        # Truth is already available when the harness calls this. Hold the bridge
+        # through delivery so the FC cannot advance while this frame is processed.
+        with self.picture_gate if self.picture_gate is not None else nullcontext():
+            super()._deliver_frame(t)
 
     def _extra_params(self) -> dict[str, float]:
         extra = {name: float(value) for name, value in FLTMODE_PARAMS.items()}
@@ -452,10 +539,11 @@ class FullsimLoop(ClosedLoop):
         result = super().run() if self.sim is None else self._run_reference(self.sim)
         self._write_plant()
         self._write_pass(result)
+        self._write_detect()
         return result
 
     def _run_reference(self, sim: Simulator) -> RunResult:
-        bridge = SimBridge(sim, instance=self.spec.instance)
+        bridge = SimBridge(sim, instance=self.spec.instance, step_gate=self.picture_gate)
         self.bridge = bridge
         stop = threading.Event()
         thread = threading.Thread(target=bridge.serve, args=(stop,), daemon=True)
@@ -497,8 +585,27 @@ class FullsimLoop(ClosedLoop):
         }
         if self.plant_spec.external and self.world.wind is not None:
             doc["wind_applied_by"] = "external"
+        if self.plant_spec.pictures is not None:
+            doc.update(
+                pictures=self.plant_spec.pictures,
+                detector=self.plant_spec.detector,
+                sensor_step=self.plant_spec.sensor_step,
+                box_noise_applied=False,
+            )
+            if self.detector_model_sha256 is not None:
+                doc["detector_model_sha256"] = self.detector_model_sha256
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
+
+    def _write_detect(self) -> None:
+        if self.picture_runtime is None:
+            return
+        try:
+            doc = self.picture_runtime.report()
+            text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
+            (self.spec.out_dir / "detect.json").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001 - reporting must not raise after a run
+            return
 
     def _write_pass(self, result: Any) -> None:
         """Write the approach report without changing the run result."""

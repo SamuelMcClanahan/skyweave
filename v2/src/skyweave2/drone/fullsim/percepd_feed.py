@@ -22,6 +22,7 @@ from skyweave2.drone.percepd.sources import EndOfSource, Frame, SourceError
 MIN_FOUND = 0.95
 MAX_MEDIAN_PX = 3.0
 MAX_WORST_PX = 10.0
+BALLOON_RGB = (230, 20, 20)
 
 
 def _capture_ms(frame: FrameRecord) -> int:
@@ -89,6 +90,67 @@ class RedBalloonBackend:
         ]
 
 
+class RedBlobBackend:
+    """Provisional stand-in for red objects, separate from the flight detector."""
+
+    def detect(self, frame: np.ndarray) -> list[Detection]:
+        rows, cols = red_pixels(frame[..., ::-1])
+        if rows.size < 4:
+            return []
+
+        # Label horizontal runs instead of walking individual pixels. Runs on adjacent
+        # rows join when their spans touch, including at a diagonal (8-connectivity).
+        splits = np.flatnonzero((rows[1:] != rows[:-1]) | (cols[1:] != cols[:-1] + 1)) + 1
+        starts = np.r_[0, splits]
+        ends = np.r_[splits - 1, rows.size - 1]
+        runs = list(
+            zip(rows[starts].tolist(), cols[starts].tolist(), cols[ends].tolist(), strict=True)
+        )
+        parents = list(range(len(runs)))
+
+        def root(i: int) -> int:
+            while parents[i] != i:
+                parents[i] = parents[parents[i]]
+                i = parents[i]
+            return i
+
+        previous = 0
+        for i, (y, left, right) in enumerate(runs):
+            while previous < i:
+                py, _, pright = runs[previous]
+                if py >= y - 1 and (py == y or pright >= left - 1):
+                    break
+                previous += 1
+            for j in range(previous, i):
+                py, pleft, _ = runs[j]
+                if py == y or pleft > right + 1:
+                    break
+                parents[root(i)] = root(j)
+
+        regions: dict[int, tuple[int, int, int, int, int]] = {}
+        for i, (y, left, right) in enumerate(runs):
+            label = root(i)
+            count = right - left + 1
+            if label in regions:
+                x1, y1, x2, _, area = regions[label]
+                regions[label] = min(x1, left), y1, max(x2, right), y, area + count
+            else:
+                regions[label] = left, y, right, y, count
+
+        return [
+            Detection(
+                x1=float(x1),
+                y1=float(y1),
+                x2=float(x2 + 1),
+                y2=float(y2 + 1),
+                conf=1.0,
+                class_id=0,
+            )
+            for x1, y1, x2, y2, area in sorted(regions.values(), key=lambda region: -region[4])
+            if area >= 4
+        ]
+
+
 def paint_balloon(camera: CameraModel, truth: TruthBox | None) -> np.ndarray:
     """Paint the truth ellipse in RGB on a flat sky (Provisional colours)."""
     image = np.empty((camera.height, camera.width, 3), dtype=np.uint8)
@@ -98,7 +160,7 @@ def paint_balloon(camera: CameraModel, truth: TruthBox | None) -> np.ndarray:
         w, h = truth.size_px
         y, x = np.ogrid[: camera.height, : camera.width]
         inside = ((x - u) / (w / 2)) ** 2 + ((y - v) / (h / 2)) ** 2 <= 1
-        image[inside] = (230, 20, 20)
+        image[inside] = BALLOON_RGB
     return image
 
 

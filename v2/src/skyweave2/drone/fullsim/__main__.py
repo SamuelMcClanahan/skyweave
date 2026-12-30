@@ -235,10 +235,24 @@ def _loop(args: argparse.Namespace) -> int:
     from skyweave2.drone.harness.batch import plan_runs, plan_seeds, versions
     from skyweave2.drone.harness.scorecard import END_LANDED
     from skyweave2.drone.harness.seeds import SeedSet
+    from skyweave2.drone.percepd.detect import BackendError
     from skyweave2.drone.sitl import ensure_sitl
 
     try:
-        variation = _variation(args)
+        plant_spec = PlantSpec(
+            vehicle=args.vehicle,
+            variation=_variation(args),
+            physics_hz=args.physics_hz,
+            camera_fps=args.camera_fps,
+            camera_latency_ms=args.camera_latency_ms,
+            external=args.external,
+            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
+            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
+            pictures=args.pictures,
+            detector=args.detector,
+            detector_model=args.model,
+            sensor_step=args.sensor_step,
+        )
         seeds = {
             args.scenario: plan_seeds(
                 args.scenario, SeedSet.PROBE, [args.seed], 0
@@ -260,19 +274,11 @@ def _loop(args: argparse.Namespace) -> int:
         run_versions=versions(),
         instance_base=args.instance,
     )[0].spec
-    result = run_fullsim(
-        spec,
-        PlantSpec(
-            vehicle=args.vehicle,
-            variation=variation,
-            physics_hz=args.physics_hz,
-            camera_fps=args.camera_fps,
-            camera_latency_ms=args.camera_latency_ms,
-            external=args.external,
-            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
-            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
-        ),
-    )
+    try:
+        result = run_fullsim(spec, plant_spec)
+    except BackendError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     plant = json.loads(
         (result.spec.out_dir / "plant.json").read_text(encoding="utf-8")
     )
@@ -345,7 +351,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--out", default=None, help="camera checks, loop or sweep: output directory"
     )
     p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
-    p.add_argument("--model", type=Path, help="percepd-check: YOLOX ONNX model path")
+    p.add_argument("--model", type=Path, help="percepd-check or loop: YOLOX ONNX model path")
+    p.add_argument("--pictures", choices=("painted",), help="loop: camera picture source")
+    p.add_argument("--detector", choices=("red", "onnx"), default="red", help="loop: detector")
+    p.add_argument(
+        "--no-sensor-step", dest="sensor_step", action="store_false",
+        help="loop: skip the sensor step on painted pictures",
+    )
     p.add_argument("--plan", default=None, metavar="FILE", help="sweep: plan YAML")
     p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
     p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")

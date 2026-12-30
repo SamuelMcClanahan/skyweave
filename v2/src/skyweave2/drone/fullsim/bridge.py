@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -120,6 +121,7 @@ class SimBridge:
     instance: int = 0
     on_sample: Callable[[Sample], None] | None = None
     counters: BridgeCounters = field(default_factory=BridgeCounters)
+    step_gate: AbstractContextManager[object] | None = None
 
     def __post_init__(self) -> None:
         self._sock = JsonBackendSocket(self.instance)
@@ -151,18 +153,20 @@ class SimBridge:
             c.duplicates += 1
             self._sock.send(self._last_reply)
             return None
-        if last is not None and packet.frame_count < last:
-            c.restarts += 1
-            self.sim.reset()
-        elif last is not None and packet.frame_count > last + 1:
-            c.skipped += packet.frame_count - last - 1
-        if abs(packet.frame_rate - self.sim.physics_hz) > 2:
-            c.rate_mismatch += 1
-        sample = self.sim.step(packet.pwm)
-        self._last_count = packet.frame_count
-        self._last_reply = self._reply(sample)
-        self._sock.send(self._last_reply)
-        c.frames += 1
+        # Receive outside the gate. A repeat can be answered without moving time.
+        with self.step_gate if self.step_gate is not None else nullcontext():
+            if last is not None and packet.frame_count < last:
+                c.restarts += 1
+                self.sim.reset()
+            elif last is not None and packet.frame_count > last + 1:
+                c.skipped += packet.frame_count - last - 1
+            if abs(packet.frame_rate - self.sim.physics_hz) > 2:
+                c.rate_mismatch += 1
+            sample = self.sim.step(packet.pwm)
+            self._last_count = packet.frame_count
+            self._last_reply = self._reply(sample)
+            self._sock.send(self._last_reply)
+            c.frames += 1
         if self.on_sample is not None:
             self.on_sample(sample)
         return sample
