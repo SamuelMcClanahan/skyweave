@@ -9,6 +9,8 @@ Wind goes to the fullsim force model. ``plant.json`` records the vehicle,
 variation, FC settings and any local bridge counters. ``pass.json`` records
 the true approach around the committed pass. ``detect.json`` summarizes the
 packets and stage times for a painted run.
+Provisional timed SIM_* changes ([X15]) use the harness's SERIAL0 pilot link
+and are recorded in ``faults.json``.
 """
 
 from __future__ import annotations
@@ -24,13 +26,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from pymavlink.dialects.v20 import ardupilotmega as mavlink2
 
+from skyweave2.drone.core import CoreOutput
 from skyweave2.drone.fullsim.bridge import (
     DEFAULT_PHYSICS_HZ,
     BridgeCounters,
     SimBridge,
     Simulator,
 )
+from skyweave2.drone.fullsim.faults import Fault, FaultScheduler, FaultWrite, wire_value
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import known_sim_params, load_model
 from skyweave2.drone.fullsim.percepd_feed import RedBlobBackend
@@ -47,9 +52,36 @@ from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunResult, RunSpec
 from skyweave2.drone.packets import MissionStatePacket
 from skyweave2.drone.percepd.detect import BackendError
 from skyweave2.drone.recording import Stream, read_records
-from skyweave2.drone.sitl import SitlInstance
+from skyweave2.drone.sitl import PilotLink, SitlInstance
 
 PLANT_NAME = "fullsim-reference"
+_PARAM_RETRY_MS = 250
+_PARAM_MAX_ATTEMPTS = 4
+
+
+@dataclass
+class _ParamExchange:
+    write: FaultWrite
+    read_launch: bool
+    attempts: int = 0
+    last_sent_ms: int = 0
+
+
+class _FaultPilot:
+    """Tap the same SERIAL0 batch that the harness consumes."""
+
+    def __init__(self, pilot: PilotLink) -> None:
+        self._pilot = pilot
+        self.param_values: list[Any] = []
+
+    def poll(self) -> list[Any]:
+        messages = self._pilot.poll()
+        # Saving a vector parameter can return all three axes in one batch.
+        self.param_values = [msg for msg in messages if msg.get_type() == "PARAM_VALUE"]
+        return messages
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pilot, name)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -73,8 +105,13 @@ class PlantSpec:
     detector_model: Path | None = None
     sensor_step: bool = True
     sitl_params: Mapping[str, float] | None = None
+    faults: tuple[Fault, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.faults, tuple) or any(
+            not isinstance(fault, Fault) for fault in self.faults
+        ):
+            raise ValueError("faults must be a tuple of Fault values")
         if self.pictures not in (None, "painted"):
             raise ValueError(f"pictures must be None or 'painted', got {self.pictures!r}")
         if self.pictures is not None and self.external:
@@ -530,6 +567,8 @@ class FullsimLoop(ClosedLoop):
     def __init__(self, spec: RunSpec, plant: PlantSpec) -> None:
         if plant.pictures is not None and spec.seed_set is not SeedSet.PROBE:
             raise ValueError("painted pictures require probe seeds")
+        if plant.faults and spec.seed_set is not SeedSet.PROBE:
+            raise ValueError("timed faults require probe seeds")
         super().__init__(spec)
         self.plant_spec = plant
         self.target_bearing_deg = _target_bearing_deg(self.world)
@@ -576,6 +615,17 @@ class FullsimLoop(ClosedLoop):
             )
             self._switch = self.script.initial_switch
         self.model = apply_variation(load_model(plant.vehicle), plant.variation)
+        self.fault_scheduler = FaultScheduler(plant.faults) if plant.faults else None
+        self._param_exchanges: dict[str, _ParamExchange] = {}
+        self._launch_values: dict[str, float] = {}
+        if plant.faults:
+            extra = self._extra_params()
+            # SitlInstance writes the launch defaults using the :g format.
+            self._launch_values = {
+                fault.name: float(f"{extra[fault.name]:g}")
+                for fault in plant.faults
+                if fault.name in extra
+            }
         self.sim: Simulator | None = None
         self.bridge: SimBridge | None = None
         self.bridge_counters: BridgeCounters | None = None
@@ -609,6 +659,95 @@ class FullsimLoop(ClosedLoop):
                 physics_hz=plant.physics_hz,
             )
             self.bridge_counters = BridgeCounters()
+
+    def _apply(self, out: CoreOutput, t: int) -> None:
+        super()._apply(out, t)
+        if self.fault_scheduler is not None:
+            for packet in out.mission_states:
+                self.fault_scheduler.observe(packet.mission_state, packet.t)
+
+    def _poll_pilot(self) -> None:
+        if self.fault_scheduler is None:
+            return super()._poll_pilot()
+        if not isinstance(self.pilot, _FaultPilot):
+            self.pilot = _FaultPilot(self.pilot)
+        super()._poll_pilot()
+        for msg in self.pilot.param_values:
+            if (msg.get_srcSystem(), msg.get_srcComponent()) == self.fc_ids:
+                self._fault_param_value(msg)
+
+    def _fault_param_value(self, msg: Any) -> None:
+        name = msg.param_id
+        if isinstance(name, bytes):
+            name = name.split(b"\0", 1)[0].decode("ascii", errors="replace")
+        exchange = self._param_exchanges.get(name)
+        if exchange is None or not math.isfinite(msg.param_value):
+            return
+        write = exchange.write
+        if exchange.read_launch:
+            self._launch_values[name] = msg.param_value
+        elif msg.param_value == wire_value(write.value):
+            t_ms = self._sim_now()
+            assert t_ms is not None and self.fault_scheduler is not None
+            self.fault_scheduler.confirmed(write, t_ms)
+        else:
+            return
+        del self._param_exchanges[name]
+
+    def _pilot_periodic(self, sim_now: int) -> None:
+        super()._pilot_periodic(sim_now)
+        scheduler = self.fault_scheduler
+        if scheduler is None:
+            return
+        restoring = {write.name for write in scheduler.due(sim_now) if write.restore}
+        for name, exchange in tuple(self._param_exchanges.items()):
+            write = exchange.write
+            # An unacknowledged write may have taken effect. Give its restore
+            # priority at the end of the hold and stop retrying the old value.
+            if name in restoring and not exchange.read_launch and not write.restore:
+                write.error = "restore due before confirmation"
+            elif sim_now - exchange.last_sent_ms < _PARAM_RETRY_MS:
+                continue
+            elif exchange.attempts < _PARAM_MAX_ATTEMPTS:
+                self._send_fault_parameter(exchange, sim_now)
+                continue
+            elif exchange.read_launch:
+                scheduler.skip(write, "launch value unconfirmed")
+            else:
+                write.error = "write unconfirmed"
+            del self._param_exchanges[name]
+
+        # Wait for a launch value or an earlier write to the same name
+        # before advancing the order of fault starts. A due restore can
+        # proceed while a different name is waiting for a reply.
+        start_blocked = False
+        for write in scheduler.due(sim_now):
+            name = write.name
+            in_flight = name in self._param_exchanges
+            if write.restore:
+                if in_flight:
+                    continue
+            elif start_blocked or in_flight or name in restoring:
+                start_blocked = True
+                continue
+            exchange = _ParamExchange(write, read_launch=name not in self._launch_values)
+            self._send_fault_parameter(exchange, sim_now)
+            self._param_exchanges[name] = exchange
+            start_blocked |= exchange.read_launch
+
+    def _send_fault_parameter(self, exchange: _ParamExchange, t_ms: int) -> None:
+        write = exchange.write
+        param_id = write.name.encode("ascii")
+        if exchange.read_launch:
+            self.pilot.send(mavlink2.MAVLink_param_request_read_message(*self.fc_ids, param_id, -1))
+        else:
+            self.pilot.send(mavlink2.MAVLink_param_set_message(
+                *self.fc_ids, param_id, write.value, mavlink2.MAV_PARAM_TYPE_REAL32,
+            ))
+            assert self.fault_scheduler is not None
+            self.fault_scheduler.sent(write, t_ms, self._launch_values[write.name])
+        exchange.last_sent_ms = t_ms
+        exchange.attempts += 1
 
     def _picture_camera(self, config: CameraSimConfig, t0_ms: int) -> PictureCamera:
         assert self.picture_runtime is not None
@@ -680,6 +819,7 @@ class FullsimLoop(ClosedLoop):
         """Fly through the harness and record the plant settings."""
         result = super().run() if self.sim is None else self._run_reference(self.sim)
         self._write_plant()
+        self._write_faults()
         self._write_pass(result)
         self._write_detect()
         self._write_hit(result)
@@ -742,8 +882,24 @@ class FullsimLoop(ClosedLoop):
                 name: float(value)
                 for name, value in self.plant_spec.sitl_params.items()
             }
+        if self.plant_spec.faults:
+            doc["faults"] = [fault.to_text() for fault in self.plant_spec.faults]
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
+
+    def _write_faults(self) -> None:
+        if self.fault_scheduler is None:
+            return
+        try:
+            doc = {
+                "status": "Provisional",
+                "faults": [fault.to_text() for fault in self.plant_spec.faults],
+                "writes": [asdict(write) for write in self.fault_scheduler.writes],
+            }
+            text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
+            (self.spec.out_dir / "faults.json").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001 - reporting must not raise after a run
+            return
 
     def _write_detect(self) -> None:
         if self.picture_runtime is None:

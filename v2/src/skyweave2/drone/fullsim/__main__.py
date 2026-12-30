@@ -259,6 +259,7 @@ def _loop(args: argparse.Namespace) -> int:
     if args.out is None:
         raise SystemExit("loop needs --out DIR")
 
+    from skyweave2.drone.fullsim.faults import parse_fault
     from skyweave2.drone.fullsim.loop import PlantSpec, run_fullsim
     from skyweave2.drone.harness.batch import plan_runs, plan_seeds, versions
     from skyweave2.drone.harness.scorecard import END_LANDED
@@ -281,6 +282,7 @@ def _loop(args: argparse.Namespace) -> int:
             detector_model=args.model,
             sensor_step=args.sensor_step,
             sitl_params=dict(args.sitl_param),
+            faults=tuple(parse_fault(text) for text in args.fault),
         )
         seeds = {
             args.scenario: plan_seeds(
@@ -562,6 +564,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=_sitl_param,
         metavar="NAME=VALUE",
         help="loop: extra ArduPilot SIM_* sensor error parameter (repeatable)",
+    )
+    p.add_argument(
+        "--fault",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="loop: timed SIM_* write, trigger[+delay_ms]:NAME=VALUE[:hold_ms] (repeatable)",
     )
     p.add_argument(
         "--external", action="store_true",
