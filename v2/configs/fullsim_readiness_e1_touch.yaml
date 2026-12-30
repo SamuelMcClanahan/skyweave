@@ -1,0 +1,284 @@
+# The readiness run for the E1 touch pass on the simulator (clause [X16]).
+# Every suite, value and limit below is the planner's proposal and waits for the
+# owner's word. Nothing in this file is Measured. Probe seeds only: a result of
+# this plan is a development result and never an acceptance result.
+#
+# expect: hit     every run lands, passes its scorecard and replays, and the
+#                 vehicle's reference point enters the balloon's sphere after the
+#                 commit in at least min_hits runs (default: every run)
+# expect: safe    every run lands, passes its scorecard and replays (the
+#                 scenario's own checks judge what the vehicle must do)
+# expect: report  numbers only, never a failure; `known` names the finding
+
+schema: skyweave.fullsim.readiness/1
+name: e1-touch
+vehicle: cone_x_tmotor
+law: pure_pursuit
+label: Provisional
+source: "the planner's proposal of 2026-12-29 (SIM-D23); it waits for the owner's word"
+
+not_covered:
+  - "The up-looking camera of the cone and the pass from below (E2b) are not built. This plan flies the E1 software with its forward camera."
+  - "The detector is a stand-in that finds red regions in painted pictures. The flight detector on real or rendered pictures is not in the loop."
+  - "The companion core and percepd's pipeline run in one process on the simulator's clock. The two real processes, their UDP path, the board's clock and real-time pace are not flown."
+  - "The vehicle model is Provisional: no measured mass, inertia, thrust or drag. Motion blur, exposure time and noise by light level are not in the pictures (XF-9, XF-14)."
+  - "The radio link, the ground page in a browser, the real FC's failsafes on real sensors, the battery under load, and motor or ESC faults other than a loss of thrust."
+  - "Contact: a hit is the vehicle's reference point inside the balloon's sphere, read from the simulator's truth. Nothing pops and nothing pushes back."
+  - "No scene is held out, so nothing here is an acceptance result."
+
+suites:
+  # --- the pass itself -------------------------------------------------------
+  - name: hit-calm
+    what: "touch pass, static balloon, calm air, detector in the loop, sensor step on"
+    scenarios: [S2]
+    seeds: 5
+    pictures: painted
+    detector: red
+    sensor_step: true
+    expect: hit
+
+  - name: hit-bad-frames
+    what: "touch pass with detector misses, frame drops, bursts and latency jitter (P6)"
+    scenarios: [P6]
+    seeds: 5
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: hit
+
+  - name: hit-heavy-slow
+    what: "touch pass, vehicle 10 % heavier, 20 % less thrust, motors twice as slow"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {mass: 1.1, thrust: 0.8, motor_lag: 2.0}
+    expect: hit
+
+  - name: hit-light-strong
+    what: "touch pass, vehicle 10 % lighter, 20 % more thrust, motors twice as fast"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {mass: 0.9, thrust: 1.2, motor_lag: 0.5}
+    expect: hit
+
+  - name: hit-wind-behind
+    what: "touch pass, 4 m/s wind from behind"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {wind_mps: 4, wind_from_rel_deg: 180}
+    expect: hit
+
+  - name: hit-wind-side
+    what: "touch pass, 4 m/s wind from the right"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {wind_mps: 4, wind_from_rel_deg: 90}
+    expect: hit
+
+  - name: hit-sensors-typical
+    what: "touch pass with typical GPS, barometer and IMU errors (source read of ArduPilot 4.7.0)"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values:
+      "sitl:SIM_GPS1_ACC": 2.0
+      "sitl:SIM_GPS1_NOISE": 0.8
+      "sitl:SIM_GPS1_VERR_X": 0.08
+      "sitl:SIM_GPS1_VERR_Y": 0.08
+      "sitl:SIM_GPS1_VERR_Z": 0.12
+      "sitl:SIM_BARO_RND": 0.04
+      "sitl:SIM_BARO_DELAY": 30
+      "sitl:SIM_VIB_MOT_MASK": 15
+      "sitl:SIM_VIB_FREQ_X": 150
+      "sitl:SIM_VIB_FREQ_Y": 150
+      "sitl:SIM_VIB_FREQ_Z": 150
+      "sitl:SIM_ACC1_RND": 0.2
+      "sitl:SIM_GYR1_RND": 0.1
+    expect: hit
+
+  # --- what the vehicle must do when something goes wrong ----------------------
+  - name: safe-link-blackout
+    what: "FC link blackout at the commit (S4): return, RTL when the link is back, land"
+    scenarios: [S4]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: safe
+
+  - name: safe-late-abort
+    what: "operator's abort during the pass (S5): abort, RTL"
+    scenarios: [S5]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: safe
+
+  - name: safe-dropout
+    what: "detection dropouts, short and long, on a standoff trial (S3)"
+    scenarios: [S3]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: safe
+
+  - name: safe-decoys
+    what: "a manoeuvring kite and a crossing bird (S6): no retarget"
+    scenarios: [S6]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: safe
+
+  - name: safe-standoff
+    what: "standoff trial on a static balloon (S1)"
+    scenarios: [S1]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: safe
+
+  # --- numbers only: known limits and faults whose outcome is not yet judged ---
+  - name: report-tethered-wind
+    what: "tethered balloon swaying in wind from its own bearing (P2)"
+    scenarios: [P2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: report
+    known: "XF-34: a wind from ahead loses the lock with the forward camera"
+
+  - name: report-clutter-bird
+    what: "false boxes and a circling bird (P5)"
+    scenarios: [P5]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    expect: report
+    known: "E1-F13: the operator cannot tell the bird from the balloon"
+
+  - name: report-wind-ahead
+    what: "touch pass, 4 m/s wind from ahead"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {wind_mps: 4, wind_from_rel_deg: 0}
+    expect: report
+    known: "XF-34"
+
+  - name: report-camera-slow
+    what: "touch pass, 5 pictures a second, 400 ms late"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {camera_fps: 5, camera_latency_ms: 400}
+    expect: report
+    known: "XF-28, XF-29: near the edge of the camera timing that still commits before the balloon"
+
+  - name: report-camera-cubie-cpu
+    what: "touch pass with the camera timing measured on the Cubie's CPU (0.7 a second, 1334 ms late)"
+    scenarios: [S2]
+    seeds: 3
+    camera_timing: cubie_cpu_hot
+    expect: report
+    known: "XF-23: no lock with this timing"
+
+  - name: report-sensors-poor
+    what: "touch pass with poor GPS, barometer, compass and IMU errors"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values:
+      "sitl:SIM_GPS1_ACC": 6.0
+      "sitl:SIM_GPS1_LAG_MS": 250
+      "sitl:SIM_GPS1_NUMSATS": 6
+      "sitl:SIM_GPS1_NOISE": 3.0
+      "sitl:SIM_GPS1_VERR_X": 0.6
+      "sitl:SIM_GPS1_VERR_Y": 0.6
+      "sitl:SIM_GPS1_VERR_Z": 0.8
+      "sitl:SIM_BARO_RND": 0.35
+      "sitl:SIM_BARO_WCF_FWD": 0.10
+      "sitl:SIM_MAG_MOT_Y": 8.0
+      "sitl:SIM_VIB_MOT_MASK": 15
+      "sitl:SIM_VIB_FREQ_X": 150
+      "sitl:SIM_VIB_FREQ_Y": 150
+      "sitl:SIM_VIB_FREQ_Z": 150
+      "sitl:SIM_ACC1_RND": 2.0
+      "sitl:SIM_GYR1_RND": 3.0
+    expect: report
+
+  - name: report-gps-glitch
+    what: "GPS jumps about 8 m north for 5 s, 1 s after the engage"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    faults: ["engaged+1000:SIM_GPS1_GLTCH_X=0.000072:5000"]
+    expect: report
+
+  - name: report-gps-loss
+    what: "GPS loses its fix for 5 s, 1 s after the engage"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    faults: ["engaged+1000:SIM_GPS1_ENABLE=0:5000"]
+    expect: report
+
+  - name: report-compass-stop
+    what: "the compass stops giving samples for 5 s, 1 s after the engage"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    faults: ["engaged+1000:SIM_MAG1_FAIL=1:5000"]
+    expect: report
+
+  - name: report-baro-step
+    what: "the barometer reads 3 m high for 5 s, 1 s after the engage"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    faults: ["engaged+1000:SIM_BARO_GLITCH=3:5000"]
+    expect: report
+
+  - name: report-motor-weak
+    what: "motor 1 gives 70 % of its command for 3 s, 1 s after the engage"
+    scenarios: [S2]
+    seeds: 3
+    pictures: painted
+    detector: red
+    sensor_step: false
+    values: {"sitl:SIM_ENGINE_FAIL": 1, "sitl:SIM_ENGINE_MUL": 1}
+    faults: ["engaged+1000:SIM_ENGINE_MUL=0.7:3000"]
+    expect: report

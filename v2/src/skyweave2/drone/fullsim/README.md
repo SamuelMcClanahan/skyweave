@@ -126,6 +126,59 @@ Added on 2026-12-29 (decision SIM-D22), Provisional like the rest:
   is not the flight detector. `--plant reference` paints the balloon on a
   plain sky and needs no GPU; `--plant isaac` uses the rendered pictures.
 
+Added on 2026-12-29 (decision SIM-D23; first flights in SIM-F56), Provisional
+like the rest:
+
+- **[X12], more.** (d) Each run writes `hit.json` beside `pass.json`: `hit` is
+  true when the vehicle's reference point (the position SITL reports) came
+  inside the balloon's sphere between the engage and the end of the pass,
+  `hit_in_pass` when that was at or after the commit. It ignores the vehicle's
+  own size, so it is the cautious reading; the truth samples come 50 times a
+  second. The sweep's summary counts `hits`, `hits_in_pass` and `hit_unknown`.
+  `pass.json` and `results.csv` keep their form. (e) `PlantSpec.sitl_params`,
+  `loop --sitl-param NAME=VALUE` and grid names `sitl:SIM_NAME` give SITL more
+  of ArduPilot's own `SIM_*` sensor errors for one run, through the launch
+  defaults file ([F1]). (f) The harness ends a run on a wall-clock limit that
+  assumes the pace of `--speedup`. `wall_scale` multiplies that limit (`loop
+  --wall-scale`, a plan key); with pictures it is 8 unless given.
+- **[X14] The detector in the loop, on painted pictures.** `loop --pictures
+  painted`: `picture_camera.py` keeps the harness camera's timing, drops,
+  dropout windows and truth, and replaces only the boxes. Each frame is
+  painted (sky and ground from the true attitude, every scene object as a red
+  ellipse through the true camera and its lens), goes through the [X9] sensor
+  step, the unchanged `percepd` pipeline with a detector, and the wire form of
+  the [P1] packet, and that packet feeds the companion core. The harness's box
+  noise is not applied: the picture and the detector make the box error. The
+  detector is `RedBlobBackend`, one box for each connected red region. It is a
+  stand-in and not the flight detector; `--detector onnx --model FILE` takes
+  the ONNX detector instead (not flown yet). The simulation waits for the
+  picture: a lock holds the local bridge's physics while a frame is painted
+  and detected, so the camera's configured latency is the only delay the
+  vehicle sees. Local reference plant only. `plant.json` gains the picture
+  settings, and `detect.json` says in how many frames the target was wholly in
+  view and found, the centre error in pixels, the boxes that match no object,
+  and the wall time of each stage.
+- **[X15] Timed simulator faults.** `loop --fault
+  TRIGGER+DELAY_MS:SIM_NAME=VALUE:HOLD_MS` (`faults.py`): the delay counts
+  from the first mission-state packet of `prime`, `search`, `engaged` or
+  `commit`; after the hold the launch value is written back. The write is a
+  MAVLink `PARAM_SET` on the harness's own pilot link (SERIAL0), for `SIM_*`
+  names only, which exist only in the simulator. The companion's link still
+  never writes a parameter ([F1]). `faults.json` holds each write with its
+  trigger, send and confirmation times in simulated ms, and what the FC said
+  (`STATUSTEXT`) from the first write on. Each run starts SITL with fresh
+  parameter storage, so a fault stays inside its run.
+- **[X16] The readiness run.** `readiness.py`: a plan file of named suites,
+  each a scenario, a number of probe seeds, optional pictures, values, camera
+  timing and faults, and what it is expected to show. `hit`: every run lands,
+  passes its scorecard and replays, and `hit_in_pass` is true in at least
+  `min_hits` runs. `safe`: every run lands, passes and replays (the scenario's
+  own checks judge the vehicle). `report`: numbers only. A suite with a fault
+  the FC did not confirm fails. `readiness.json` and `readiness.md` hold the
+  verdicts, the runs and the plan's `not_covered` lines; `ready_in_sim` is
+  true when no `hit` or `safe` suite failed and all suites flew. It is a
+  development result on probe seeds, never an acceptance result.
+
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
 0.734 kg and the published propeller numbers (SIM-F34). Its `fc_params` hold the
@@ -168,6 +221,16 @@ uv run python -m skyweave2.drone.fullsim loop --external --scenario S2 --seed 1 
 
 # the simulator's pictures through percepd, painted pictures, no GPU and no SITL ([X13])
 uv run python -m skyweave2.drone.fullsim percepd-check --seed 1 --out out/percepd-check
+
+# the touch pass with the detector in the loop on painted pictures ([X14])
+uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle cone_x_tmotor --pictures painted --out out/loop-pictures
+
+# the same with a GPS jump of about 8 m for 5 s, 1 s after the engage ([X15])
+uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle cone_x_tmotor --pictures painted --fault engaged+1000:SIM_GPS1_GLTCH_X=0.000072:5000 --out out/loop-glitch
+
+# the readiness run: list the suites, then fly them ([X16])
+uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --list
+uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --out out/readiness --jobs 3
 
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
