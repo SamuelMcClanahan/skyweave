@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import itertools
+import json
 import math
 import multiprocessing
 import subprocess
@@ -25,7 +26,11 @@ import yaml
 
 from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
 from skyweave2.drone.harness.batch import plan_seeds, versions
-from skyweave2.drone.harness.camera_sim import BENCH_TIMING_20261221
+from skyweave2.drone.harness.camera_sim import (
+    BENCH_TIMING_20261221,
+    CameraSimConfig,
+    with_bench_timing,
+)
 from skyweave2.drone.harness.environment import Wind as HarnessWind
 from skyweave2.drone.harness.scorecard import END_LANDED, p95
 from skyweave2.drone.harness.seeds import ALL_SCENARIOS, SeedSet
@@ -51,7 +56,11 @@ _COM_FIELDS = {
 }
 NUMERIC_AXES = _SCALE_FIELDS + tuple(_COM_FIELDS) + ("wind_mps",)
 CAMERA_AXES = ("camera_fps", "camera_latency_ms")
-GRID_AXES = NUMERIC_AXES + CAMERA_AXES
+CAMERA_JITTER_AXES = (
+    "camera_latency_jitter_ms",
+    "camera_latency_jitter_max_ms",
+)
+GRID_AXES = NUMERIC_AXES + CAMERA_AXES + CAMERA_JITTER_AXES + ("wind_from_rel_deg",)
 MAX_GRID_CASES = 256
 
 # Provisional: the sweep assumes gusts are 10 % of steady wind and settle in 2 s.
@@ -76,6 +85,12 @@ CSV_TAIL_COLUMNS = (
     "miss_m",
     "closest_approach_m",
     "error",
+)
+PASS_CSV_COLUMNS = (
+    "range_at_commit_m",
+    "along_at_commit_m",
+    "closest_run_m",
+    "closest_minus_commit_ms",
 )
 
 _WORKER_INSTANCE: int | None = None
@@ -167,7 +182,7 @@ class Case:
         return self.values
 
     def plant_spec(self, seed: int) -> PlantSpec:
-        """Build the plant for a run seed; wind direction is drawn from that seed."""
+        """Build the plant; absent relative wind direction is drawn from the seed."""
         scales = {}
         for name in _SCALE_FIELDS:
             value = self.values.get(name)
@@ -179,14 +194,22 @@ class Case:
 
         wind_mps = self.values.get("wind_mps")
         replace_wind = "wind_mps" in self.values and wind_mps is not None
+        wind_from_rel_deg = self.values.get("wind_from_rel_deg")
+        if wind_from_rel_deg is not None and not replace_wind:
+            raise ValueError("wind_from_rel_deg requires wind_mps")
         wind: HarnessWind | None = None
         if replace_wind:
             speed = float(wind_mps)
             if not math.isfinite(speed) or speed < 0.0:
                 raise ValueError(f"wind_mps must be finite and >= 0, got {speed!r}")
             if speed > 0.0:
-                rng = np.random.default_rng([_uint32(seed), _WIND_DIRECTION_STREAM])
-                from_deg = float(rng.uniform(0.0, 360.0))
+                if wind_from_rel_deg is None:
+                    rng = np.random.default_rng(
+                        [_uint32(seed), _WIND_DIRECTION_STREAM]
+                    )
+                    from_deg = float(rng.uniform(0.0, 360.0))
+                else:
+                    from_deg = 0.0  # Resolved against the run's target in FullsimLoop.
                 wind = HarnessWind(
                     speed_mps=speed,
                     from_deg=from_deg,
@@ -196,6 +219,10 @@ class Case:
 
         camera_fps = self.values.get("camera_fps")
         camera_latency_ms = self.values.get("camera_latency_ms")
+        camera_latency_jitter_ms = self.values.get("camera_latency_jitter_ms")
+        camera_latency_jitter_max_ms = self.values.get(
+            "camera_latency_jitter_max_ms"
+        )
         return PlantSpec(
             vehicle=self.vehicle,
             variation=Variation(
@@ -207,8 +234,23 @@ class Case:
             camera_latency_ms=(
                 None if camera_latency_ms is None else float(camera_latency_ms)
             ),
+            camera_latency_jitter_ms=(
+                None
+                if camera_latency_jitter_ms is None
+                else float(camera_latency_jitter_ms)
+            ),
+            camera_latency_jitter_max_ms=(
+                None
+                if camera_latency_jitter_max_ms is None
+                else float(camera_latency_jitter_max_ms)
+            ),
             wind=wind,
             replace_wind=replace_wind,
+            wind_from_rel_deg=(
+                None
+                if wind_from_rel_deg is None
+                else float(wind_from_rel_deg)
+            ),
         )
 
     def to_obj(self) -> dict[str, Any]:
@@ -238,6 +280,11 @@ class RunRow:
     miss_m: float | None = None
     closest_approach_m: float | None = None
     error: str | None = None
+    range_at_commit_m: float | None = None
+    along_at_commit_m: float | None = None
+    closest_run_m: float | None = None
+    closest_minus_commit_ms: int | float | None = None
+    has_pass_report: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -371,6 +418,15 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
                 raise ValueError(
                     f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
                 )
+            if name in CAMERA_JITTER_AXES and value < 0.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must be >= 0, got {raw_value!r}"
+                )
+            if name == "wind_from_rel_deg" and not 0.0 <= value < 360.0:
+                raise ValueError(
+                    f"grid axis {name!r} value must lie in [0, 360) degrees, "
+                    f"got {raw_value!r}"
+                )
             if name in _SCALE_FIELDS and value <= 0.0:
                 raise ValueError(
                     f"grid axis {name!r} value must be > 0, got {raw_value!r}"
@@ -392,7 +448,53 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
         raise ValueError(
             f"grid case product {product} exceeds the maximum of {MAX_GRID_CASES}"
         )
+    names = {name for name, _ in parsed}
+    if "wind_from_rel_deg" in names and "wind_mps" not in names:
+        raise ValueError(
+            "grid axis 'wind_from_rel_deg' requires 'wind_mps' in the same grid"
+        )
     return GridSpec(label=label, source=source, values=tuple(parsed))
+
+
+def _check_grid_camera(grid: GridSpec | None, timing: str | None) -> None:
+    """Refuse a grid whose effective camera timing CameraSimConfig rejects."""
+    if grid is None:
+        return
+    base = CameraSimConfig()
+    if timing is not None:
+        base = with_bench_timing(base, timing)
+    values = dict(grid.values)
+    fields = {
+        "camera_fps": "fps",
+        "camera_latency_ms": "latency_ms",
+        "camera_latency_jitter_ms": "latency_jitter_ms",
+        "camera_latency_jitter_max_ms": "latency_jitter_max_ms",
+    }
+    defaults = (
+        base.fps,
+        base.latency_ms,
+        base.latency_jitter_ms,
+        base.latency_jitter_max_ms,
+    )
+    choices = [
+        values.get(grid_name, (default,))
+        for grid_name, default in zip(fields, defaults, strict=True)
+    ]
+    for combination in itertools.product(*choices):
+        updates = {
+            field: value
+            for field, value in zip(fields.values(), combination, strict=True)
+        }
+        try:
+            replace(base, **updates)
+        except ValueError as exc:
+            detail = ", ".join(
+                f"{grid_name}={value:g}"
+                for grid_name, value in zip(fields, combination, strict=True)
+            )
+            raise ValueError(
+                f"grid camera combination ({detail}) is invalid: {exc}"
+            ) from exc
 
 
 def plan_from_obj(doc: Any) -> SweepPlan:
@@ -468,6 +570,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         if entry in camera_timing:
             raise ValueError(f"duplicate camera timing {entry!r}")
         camera_timing.append(entry)
+    _check_grid_camera(grid, camera_timing[0])
 
     return SweepPlan(
         schema=SCHEMA,
@@ -653,8 +756,40 @@ def _closest_approach_m(card: Mapping[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def _pass_number(value: Any) -> int | float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return value
+
+
+def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
+    path = Path(out_dir) / "pass.json" if isinstance(out_dir, (str, Path)) else None
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(doc, Mapping):
+        return {}
+    return {
+        "range_at_commit_m": _pass_number(doc.get("range_at_commit_m")),
+        "along_at_commit_m": _pass_number(doc.get("along_at_commit_m")),
+        "closest_run_m": _pass_number(doc.get("closest_run_m")),
+        "closest_minus_commit_ms": _pass_number(
+            doc.get("closest_minus_commit_ms")
+        ),
+    }
+
+
 def _row_from_result(task: _Task, result: Any) -> RunRow:
     card = result.scorecard
+    task_spec = getattr(task, "spec", None)
+    pass_values = _pass_values(getattr(task_spec, "out_dir", None))
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -668,6 +803,11 @@ def _row_from_result(task: _Task, result: Any) -> RunRow:
         miss_m=_miss_m(card),
         closest_approach_m=_closest_approach_m(card),
         error=None,
+        range_at_commit_m=pass_values.get("range_at_commit_m"),
+        along_at_commit_m=pass_values.get("along_at_commit_m"),
+        closest_run_m=pass_values.get("closest_run_m"),
+        closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
+        has_pass_report=True,
     )
 
 
@@ -688,6 +828,7 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
     if write_error:
         _write_error(task.spec.out_dir, exc)
     reason = f"error: {_error_text(exc)}"
+    pass_values = _pass_values(task.spec.out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -701,6 +842,11 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         miss_m=None,
         closest_approach_m=None,
         error=_error_text(exc),
+        range_at_commit_m=pass_values.get("range_at_commit_m"),
+        along_at_commit_m=pass_values.get("along_at_commit_m"),
+        closest_run_m=pass_values.get("closest_run_m"),
+        closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
+        has_pass_report=True,
     )
 
 
@@ -756,10 +902,27 @@ def _csv_value(value: Any) -> Any:
     return value
 
 
+def _include_pass_columns(
+    rows: Sequence[RunRow], requested: bool | None
+) -> bool:
+    if requested is not None:
+        return requested
+    return any(
+        row.has_pass_report
+        or row.range_at_commit_m is not None
+        or row.along_at_commit_m is not None
+        or row.closest_run_m is not None
+        or row.closest_minus_commit_ms is not None
+        for row in rows
+    )
+
+
 def write_results_csv(
     path: str | Path,
     plan: SweepPlan,
     rows: Sequence[RunRow],
+    *,
+    include_pass_columns: bool | None = None,
 ) -> None:
     """Write one deterministically ordered row per run."""
     target = Path(path)
@@ -771,7 +934,9 @@ def write_results_csv(
         else [name for name, _ in plan.grid.values if name not in axis_names]
     )
     value_names = [*axis_names, *grid_names]
-    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS)
+    with_pass = _include_pass_columns(rows, include_pass_columns)
+    pass_columns = PASS_CSV_COLUMNS if with_pass else ()
+    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS, *pass_columns)
     with target.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
@@ -789,12 +954,25 @@ def write_results_csv(
                 "closest_approach_m": _csv_value(row.closest_approach_m),
                 "error": _csv_value(row.error),
             }
+            if with_pass:
+                record.update(
+                    {
+                        "range_at_commit_m": _csv_value(row.range_at_commit_m),
+                        "along_at_commit_m": _csv_value(row.along_at_commit_m),
+                        "closest_run_m": _csv_value(row.closest_run_m),
+                        "closest_minus_commit_ms": _csv_value(
+                            row.closest_minus_commit_ms
+                        ),
+                    }
+                )
             for name in value_names:
                 record[name] = _csv_value(row.values.get(name))
             writer.writerow(record)
 
 
-def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
+def _stats(
+    rows: Sequence[RunRow], *, include_pass_metrics: bool
+) -> dict[str, int | float | None]:
     """Summarize a row group.
 
     ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
@@ -806,7 +984,10 @@ def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
         for row in rows
         if row.closest_approach_m is not None
     ]
-    return {
+    closest_run = [
+        row.closest_run_m for row in rows if row.closest_run_m is not None
+    ]
+    stats: dict[str, int | float | None] = {
         "runs": len(rows),
         "passed": sum(1 for row in rows if row.passed),
         "landed": sum(1 for row in rows if row.end_reason == END_LANDED),
@@ -820,17 +1001,38 @@ def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
         ),
         "closest_max_m": max(closest) if closest else None,
     }
+    if include_pass_metrics:
+        stats.update(
+            {
+                "closest_run_max_m": max(closest_run) if closest_run else None,
+                "closest_before_commit": sum(
+                    1
+                    for row in rows
+                    if row.closest_minus_commit_ms is not None
+                    and row.closest_minus_commit_ms < 0
+                ),
+            }
+        )
+    return stats
 
 
-def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
+def summarize_rows(
+    plan: SweepPlan,
+    rows: Sequence[RunRow],
+    *,
+    include_pass_metrics: bool | None = None,
+) -> dict[str, Any]:
     """Summarize rows per case and scenario, then overall.
 
     ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
     ``no_miss`` counts the rest. ``no_crossing`` counts rows with no miss and
     a recorded closest approach, and ``closest_max_m`` is the largest recorded
-    closest approach when one exists.
+    closest approach when one exists. ``closest_run_max_m`` is the largest
+    whole-pass closest range, and ``closest_before_commit`` counts negative
+    closest-to-commit times.
     """
     ordered = _ordered_rows(plan, rows)
+    with_pass = _include_pass_columns(ordered, include_pass_metrics)
     by_case: dict[str, dict[str, dict[str, int | float | None]]] = {}
     for case_name in _case_names(plan):
         by_case[case_name] = {}
@@ -840,17 +1042,26 @@ def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
                 for row in ordered
                 if row.case == case_name and row.scenario == scenario
             ]
-            by_case[case_name][scenario] = _stats(group)
-    return {"cases": by_case, "overall": _stats(ordered)}
+            by_case[case_name][scenario] = _stats(
+                group, include_pass_metrics=with_pass
+            )
+    return {
+        "cases": by_case,
+        "overall": _stats(ordered, include_pass_metrics=with_pass),
+    }
 
 
 def write_summary(
     path: str | Path,
     plan: SweepPlan,
     rows: Sequence[RunRow],
+    *,
+    include_pass_metrics: bool | None = None,
 ) -> dict[str, Any]:
     """Write and return the deterministic summary object."""
-    summary = summarize_rows(plan, rows)
+    summary = summarize_rows(
+        plan, rows, include_pass_metrics=include_pass_metrics
+    )
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(canonical_json(summary) + b"\n")
@@ -953,12 +1164,23 @@ def run_sweep(
         rows = []
 
     ordered = _ordered_rows(plan, rows)
-    write_results_csv(out_dir / "results.csv", plan, ordered)
-    return write_summary(out_dir / "summary.json", plan, ordered)
+    write_results_csv(
+        out_dir / "results.csv",
+        plan,
+        ordered,
+        include_pass_columns=True,
+    )
+    return write_summary(
+        out_dir / "summary.json",
+        plan,
+        ordered,
+        include_pass_metrics=True,
+    )
 
 
 __all__ = [
     "CAMERA_AXES",
+    "CAMERA_JITTER_AXES",
     "GRID_AXES",
     "NUMERIC_AXES",
     "WIND_CHANGE_TIME_S",

@@ -12,6 +12,8 @@
     python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --out DIR
                                                    the closed-loop scenarios on the
                                                    reference plant
+    python -m skyweave2.drone.fullsim loop --external --seed 1 --out DIR
+                                                   the closed loop against ``serve``
 
     python -m skyweave2.drone.fullsim sweep --plan FILE --seed 1 --out DIR
                                                    assumption sweep with probe seeds
@@ -19,6 +21,9 @@
     python -m skyweave2.drone.fullsim isaac-smoke --scene field/overcast --out DIR
                                                    vehicle, scene, balloon and camera
                                                    in Isaac Sim; pictures and a report
+
+    python -m skyweave2.drone.fullsim percepd-check --seed 1 --out DIR
+                                                   simulator pictures through percepd
 
 ``serve`` and ``plant-check`` with ``--plant isaac``, and ``isaac-smoke``, run
 under Isaac Sim's Python. ``check`` runs under this repo's Python 3.10
@@ -29,10 +34,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import traceback
 from collections.abc import Callable
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +48,7 @@ from skyweave2.drone.fullsim.bridge import DEFAULT_PHYSICS_HZ, SimBridge, Simula
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import VehicleModel, load_model
 from skyweave2.drone.fullsim.rigid_body import Plant, ReferencePlant
+from skyweave2.drone.fullsim.variation import Variation, apply_variation
 
 
 def _wind(args: argparse.Namespace) -> Wind:
@@ -47,6 +56,23 @@ def _wind(args: argparse.Namespace) -> Wind:
         mean_ned=tuple(args.wind_ned), gust_sigma=args.gust_sigma, gust_tau_s=args.gust_tau,
         seed=args.seed,
     )  # fmt: skip
+
+
+def _variation(args: argparse.Namespace) -> Variation:
+    return Variation(
+        mass=args.mass,
+        inertia=args.inertia,
+        thrust=args.thrust,
+        torque=args.torque,
+        motor_lag=args.motor_lag,
+        body_drag=args.body_drag,
+        rotor_drag=args.rotor_drag,
+        com_offset_m=tuple(args.com_offset),
+    )
+
+
+def _serve_model(args: argparse.Namespace) -> VehicleModel:
+    return apply_variation(load_model(args.vehicle), _variation(args))
 
 
 def _plant(args: argparse.Namespace, model: VehicleModel) -> tuple[Plant, Any]:
@@ -109,27 +135,110 @@ def _smoke(args: argparse.Namespace, model: VehicleModel) -> int:
     return _run(app, job)
 
 
+def _percepd_check(args: argparse.Namespace, model: VehicleModel) -> int:
+    from skyweave2.drone import packets
+    from skyweave2.drone.fullsim.balloon import BalloonModel
+    from skyweave2.drone.fullsim.percepd_feed import (
+        RedBalloonBackend,
+        capture_frames,
+        judge,
+        paint_balloon,
+        run_frames,
+        summarize,
+    )
+    from skyweave2.drone.fullsim.scenes import SceneSpec
+    from skyweave2.drone.fullsim.world import ReferenceBalloonBody, World, sim_camera
+    from skyweave2.drone.percepd.detect import Backend, BackendError, DetectConfig
+
+    if args.out is None:
+        raise SystemExit("percepd-check needs --out DIR")
+    if not math.isfinite(args.seconds) or args.seconds < 0:
+        raise SystemExit("percepd-check needs finite --seconds >= 0")
+    place, _, light = args.scene.partition("/")
+    backend: Backend = RedBalloonBackend()
+    try:
+        spec = SceneSpec(place=place, light=light, seed=args.seed)
+        if args.backend == "onnx":
+            if args.model is None:
+                raise BackendError("--backend onnx needs --model PATH")
+            from skyweave2.drone.percepd.layouts import LAYOUTS
+            from skyweave2.drone.percepd.onnx_backend import OnnxBackend
+
+            backend = OnnxBackend(args.model, LAYOUTS["yolox"], DetectConfig(), threads=1)
+    except (ValueError, BackendError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    app = None
+    if args.plant == "isaac":
+        from skyweave2.drone.fullsim.isaac_plant import start_app
+
+        app = start_app(headless=not args.gui)
+
+    def job() -> int:
+        balloon = BalloonModel()
+        if app is None:
+            camera = sim_camera()
+            sim = Simulator(
+                model, ReferencePlant(model), physics_hz=args.physics_hz, wind=_wind(args)
+            )
+            world = World(
+                sim, balloon=ReferenceBalloonBody(balloon, pos_ned=(1.0, 0.0, -6.0)),
+                camera=camera, render_truth=partial(paint_balloon, camera), seed=args.seed,
+            )  # fmt: skip
+        else:
+            from skyweave2.drone.fullsim.isaac_world import build_world
+
+            world = build_world(
+                app, model, spec, physics_hz=args.physics_hz, balloon=balloon,
+                wind=_wind(args), seed=args.seed,
+                assets=None if args.assets is None else Path(args.assets),
+            )  # fmt: skip
+        steps = round(args.seconds * world.sim.physics_hz)
+        expected = steps // world.frame_every
+        rows, detections = run_frames(capture_frames(world, steps), backend)
+        problems = judge(rows)
+        if len(rows) != expected:
+            problems.append(f"{len(rows)} frames, {expected} expected")
+        summary = {
+            "plant": args.plant,
+            "scene": args.scene,
+            "backend": args.backend,
+            "seed": args.seed,
+            "seconds": args.seconds,
+            "frames_expected": expected,
+            "packets": len(detections),
+            "limits_status": "Provisional",
+            "passed": not problems,
+            **summarize(rows),
+        }
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        report = {"summary": summary, "problems": problems, "rows": [asdict(row) for row in rows]}
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        with (out / "detections.jsonl").open("wb") as stream:
+            for packet in detections:
+                stream.write(packets.encode(packet) + b"\n")
+        print(json.dumps(summary, indent=1, sort_keys=True))
+        for problem in problems:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1 if problems else 0
+
+    return _run(app, job)
+
+
 def _loop(args: argparse.Namespace) -> int:
     if args.out is None:
         raise SystemExit("loop needs --out DIR")
 
-    from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
+    from skyweave2.drone.fullsim.loop import PlantSpec, run_fullsim
     from skyweave2.drone.harness.batch import plan_runs, plan_seeds, versions
     from skyweave2.drone.harness.scorecard import END_LANDED
     from skyweave2.drone.harness.seeds import SeedSet
     from skyweave2.drone.sitl import ensure_sitl
 
     try:
-        variation = Variation(
-            mass=args.mass,
-            inertia=args.inertia,
-            thrust=args.thrust,
-            torque=args.torque,
-            motor_lag=args.motor_lag,
-            body_drag=args.body_drag,
-            rotor_drag=args.rotor_drag,
-            com_offset_m=tuple(args.com_offset),
-        )
+        variation = _variation(args)
         seeds = {
             args.scenario: plan_seeds(
                 args.scenario, SeedSet.PROBE, [args.seed], 0
@@ -159,6 +268,9 @@ def _loop(args: argparse.Namespace) -> int:
             physics_hz=args.physics_hz,
             camera_fps=args.camera_fps,
             camera_latency_ms=args.camera_latency_ms,
+            external=args.external,
+            camera_latency_jitter_ms=args.camera_latency_jitter_ms,
+            camera_latency_jitter_max_ms=args.camera_latency_jitter_max_ms,
         ),
     )
     plant = json.loads(
@@ -219,24 +331,27 @@ def _sweep(args: argparse.Namespace) -> int:
     return 0 if all_runs_normal(Path(args.out) / "results.csv") else 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     from skyweave2.drone.guidance import LAWS
     from skyweave2.drone.harness.seeds import ALL_SCENARIOS
 
     p = argparse.ArgumentParser(prog="python -m skyweave2.drone.fullsim")
     p.add_argument(
-        "command", choices=("check", "serve", "plant-check", "isaac-smoke", "loop", "sweep")
+        "command",
+        choices=("check", "serve", "plant-check", "isaac-smoke", "percepd-check", "loop", "sweep"),
     )
-    p.add_argument("--scene", default="field/overcast", help="isaac-smoke: place/light")
+    p.add_argument("--scene", default="field/overcast", help="camera checks: place/light")
     p.add_argument(
-        "--out", default=None, help="isaac-smoke, loop or sweep: output directory"
+        "--out", default=None, help="camera checks, loop or sweep: output directory"
     )
+    p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
+    p.add_argument("--model", type=Path, help="percepd-check: YOLOX ONNX model path")
     p.add_argument("--plan", default=None, metavar="FILE", help="sweep: plan YAML")
     p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
     p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")
     p.add_argument("--assets", default=None, metavar="DIR",
-                   help="isaac-smoke: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
-    p.add_argument("--seconds", type=float, default=2.0, help="isaac-smoke: simulated time")
+                   help="isaac: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
+    p.add_argument("--seconds", type=float, default=2.0, help="camera checks: simulated time")
     p.add_argument("--pwm", type=int, default=1000, help="isaac-smoke: all motors")
     p.add_argument("--vehicle", default="cone_x", help="packaged vehicle name or a YAML path")
     p.add_argument(
@@ -245,7 +360,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--law", choices=sorted(LAWS), default="pure_pursuit", help="loop: guidance law"
     )
-    p.add_argument("--plant", choices=("reference", "isaac"), default="reference")
+    p.add_argument(
+        "--plant", choices=("reference", "isaac"), default="reference",
+        help="serve or plant-check: physics plant",
+    )
     p.add_argument("--instance", type=int, default=None, help="SITL instance base")
     p.add_argument("--physics-hz", type=int, default=DEFAULT_PHYSICS_HZ)
     p.add_argument(
@@ -260,22 +378,39 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="loop: camera latency in milliseconds (>= 0)",
     )
+    p.add_argument(
+        "--camera-latency-jitter-ms",
+        type=float,
+        default=None,
+        help="loop: mean camera latency jitter in milliseconds (>= 0)",
+    )
+    p.add_argument(
+        "--camera-latency-jitter-max-ms",
+        type=float,
+        default=None,
+        help="loop: maximum camera latency jitter in milliseconds (>= 0)",
+    )
     p.add_argument("--speedup", type=float, default=None)
     p.add_argument("--seed", type=int, required=True, help="seed of the gusts or loop run")
     p.add_argument("--wind-ned", type=float, nargs=3, default=(0.0, 0.0, 0.0),
                    metavar=("N", "E", "D"), help="air velocity, m/s")  # fmt: skip
     p.add_argument("--gust-sigma", type=float, default=0.0, help="m/s per axis")
     p.add_argument("--gust-tau", type=float, default=2.0, help="gust correlation time, s")
-    p.add_argument("--mass", type=float, default=1.0, help="loop: mass scale (> 0)")
-    p.add_argument("--inertia", type=float, default=1.0, help="loop: inertia scale (> 0)")
-    p.add_argument("--thrust", type=float, default=1.0, help="loop: thrust scale (> 0)")
-    p.add_argument("--torque", type=float, default=1.0, help="loop: torque scale (> 0)")
+    p.add_argument("--mass", type=float, default=1.0, help="loop or serve: mass scale (> 0)")
+    p.add_argument("--inertia", type=float, default=1.0, help="loop or serve: inertia scale (> 0)")
+    p.add_argument("--thrust", type=float, default=1.0, help="loop or serve: thrust scale (> 0)")
+    p.add_argument("--torque", type=float, default=1.0, help="loop or serve: torque scale (> 0)")
     p.add_argument(
-        "--motor-lag", type=float, default=1.0, help="loop: motor time-constant scale (> 0)"
+        "--motor-lag",
+        type=float,
+        default=1.0,
+        help="loop or serve: motor time-constant scale (> 0)",
     )
-    p.add_argument("--body-drag", type=float, default=1.0, help="loop: body drag scale (> 0)")
     p.add_argument(
-        "--rotor-drag", type=float, default=1.0, help="loop: rotor drag scale (> 0)"
+        "--body-drag", type=float, default=1.0, help="loop or serve: body drag scale (> 0)"
+    )
+    p.add_argument(
+        "--rotor-drag", type=float, default=1.0, help="loop or serve: rotor drag scale (> 0)"
     )
     p.add_argument(
         "--com-offset",
@@ -283,9 +418,12 @@ def main(argv: list[str] | None = None) -> int:
         nargs=3,
         default=(0.0, 0.0, 0.0),
         metavar=("X", "Y", "Z"),
-        help="loop: body-frame CoM offset, m",
+        help="loop or serve: body-frame CoM offset, m",
     )
-    p.add_argument("--external", action="store_true", help="check: the bridge runs elsewhere")
+    p.add_argument(
+        "--external", action="store_true",
+        help="check or loop: use a running bridge on the same instance",
+    )
     p.add_argument("--no-land", action="store_true", help="check: end in the air (XF-8)")
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
@@ -293,11 +431,23 @@ def main(argv: list[str] | None = None) -> int:
         args.speedup = 4.0 if args.command == "sweep" else 5.0
     if args.instance is None:
         args.instance = 20 if args.command == "sweep" else 0
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     if args.command == "loop":
         return _loop(args)
     if args.command == "sweep":
         return _sweep(args)
-    model = load_model(args.vehicle)
+    if args.command == "serve":
+        try:
+            model = _serve_model(args)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        model = load_model(args.vehicle)
 
     if args.command == "check":
         from skyweave2.drone.fullsim import check
@@ -321,6 +471,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "isaac-smoke":
         return _smoke(args, model)
+    if args.command == "percepd-check":
+        return _percepd_check(args, model)
 
     plant, app = _plant(args, model)
 

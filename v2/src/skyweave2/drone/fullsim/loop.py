@@ -1,15 +1,12 @@
-"""A second way to fly the [S0] closed-loop scenarios, on the fullsim
-reference plant ([X12], Provisional). It does not move them off SITL's own
-physics; the harness loop is unchanged.
+"""Fly the [S0] closed-loop scenarios on fullsim physics ([X12], Provisional).
 
-Finding SIM-F48 adds this route beside the harness loop. The flight software,
-synthetic camera, script and scoring stay in ``ClosedLoop``; ArduPilot runs
-on the JSON backend and ``SimBridge`` answers each servo packet from
-``Simulator`` and ``ReferencePlant``.
+The flight software, synthetic camera, script and scoring stay in
+``ClosedLoop``. ArduPilot uses the JSON backend, with a local bridge on
+``ReferencePlant`` or a bridge started by ``fullsim serve``.
 
-Wind is passed to the fullsim force model, never through SITL defaults.
-``plant.json`` records the varied vehicle, FC settings and bridge counters so
-the run cannot be mistaken for one on SITL's own physics.
+Wind goes to the fullsim force model. ``plant.json`` records the vehicle,
+variation, FC settings and any local bridge counters. ``pass.json`` records
+the true approach around the committed pass.
 """
 
 from __future__ import annotations
@@ -17,7 +14,10 @@ from __future__ import annotations
 import json
 import math
 import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -28,129 +28,25 @@ from skyweave2.drone.fullsim.bridge import (
     Simulator,
 )
 from skyweave2.drone.fullsim.forces import Wind
-from skyweave2.drone.fullsim.model import VehicleModel, load_model
+from skyweave2.drone.fullsim.model import load_model
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
+from skyweave2.drone.fullsim.variation import Variation, apply_variation
 from skyweave2.drone.harness.camera_sim import with_bench_timing
 from skyweave2.drone.harness.environment import CONE_X
 from skyweave2.drone.harness.environment import Wind as HarnessWind
-from skyweave2.drone.harness.scenarios import FLTMODE_PARAMS, Script
+from skyweave2.drone.harness.scenarios import FLTMODE_PARAMS, Script, World
+from skyweave2.drone.harness.scorecard import TruthSample
 from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunResult, RunSpec
+from skyweave2.drone.packets import MissionStatePacket
+from skyweave2.drone.recording import Stream, read_records
 from skyweave2.drone.sitl import SitlInstance
 
 PLANT_NAME = "fullsim-reference"
 
-_SCALE_FIELDS = (
-    "mass",
-    "inertia",
-    "thrust",
-    "torque",
-    "motor_lag",
-    "body_drag",
-    "rotor_drag",
-)
-
-
-@dataclass(frozen=True, kw_only=True)
-class Variation:
-    """Scale factors and a body-frame CoM offset for a fullsim vehicle sweep."""
-
-    mass: float = 1.0
-    inertia: float = 1.0
-    thrust: float = 1.0
-    torque: float = 1.0
-    motor_lag: float = 1.0
-    body_drag: float = 1.0
-    rotor_drag: float = 1.0
-    com_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
-
-    def __post_init__(self) -> None:
-        for name in _SCALE_FIELDS:
-            value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0.0
-            ):
-                raise ValueError(f"{name} must be finite and > 0, got {value!r}")
-            object.__setattr__(self, name, float(value))
-        offset = self.com_offset_m
-        if len(offset) != 3:
-            raise ValueError(f"com_offset_m must have 3 components, got {offset!r}")
-        for index, value in enumerate(offset):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
-                raise ValueError(f"com_offset_m[{index}] must be finite, got {value!r}")
-        object.__setattr__(self, "com_offset_m", tuple(float(value) for value in offset))
-
-
-def _frozen(array: np.ndarray) -> np.ndarray:
-    array.setflags(write=False)
-    return array
-
-
-def apply_variation(model: VehicleModel, variation: Variation) -> VehicleModel:
-    """Apply a :class:`Variation` to ``model`` and return a new model."""
-    if variation == Variation():
-        return replace(model)
-
-    mass_kg = model.mass_kg if variation.mass == 1.0 else model.mass_kg * variation.mass
-    inertia_kg_m2 = model.inertia_kg_m2
-    if variation.mass != 1.0 or variation.inertia != 1.0:
-        inertia_kg_m2 = _frozen(
-            np.asarray(model.inertia_kg_m2, dtype=float)
-            * (variation.mass * variation.inertia)
-        )
-
-    motor_table = model.motor_table
-    if variation.thrust != 1.0 or variation.torque != 1.0:
-        table = np.array(model.motor_table, dtype=float, copy=True)
-        table[:, 2] *= variation.thrust
-        table[:, 3] *= variation.torque
-        motor_table = _frozen(table)
-
-    motor_tau_up_s = model.motor_tau_up_s
-    motor_tau_down_s = model.motor_tau_down_s
-    if variation.motor_lag != 1.0:
-        motor_tau_up_s *= variation.motor_lag
-        motor_tau_down_s *= variation.motor_lag
-
-    body_cda_m2 = model.body_cda_m2
-    if variation.body_drag != 1.0:
-        body_cda_m2 = _frozen(
-            np.asarray(model.body_cda_m2, dtype=float) * variation.body_drag
-        )
-
-    rotor_drag_coef = model.rotor_drag_coef
-    if variation.rotor_drag != 1.0:
-        rotor_drag_coef *= variation.rotor_drag
-
-    com_m = model.com_m
-    if any(offset != 0.0 for offset in variation.com_offset_m):
-        com_m = _frozen(
-            np.asarray(model.com_m, dtype=float)
-            + np.asarray(variation.com_offset_m, dtype=float)
-        )
-
-    return replace(
-        model,
-        mass_kg=mass_kg,
-        inertia_kg_m2=inertia_kg_m2,
-        com_m=com_m,
-        motor_table=motor_table,
-        motor_tau_up_s=motor_tau_up_s,
-        motor_tau_down_s=motor_tau_down_s,
-        rotor_drag_coef=rotor_drag_coef,
-        body_cda_m2=body_cda_m2,
-    )
-
 
 @dataclass(frozen=True, kw_only=True)
 class PlantSpec:
-    """The vehicle and reference-plant settings for one closed-loop run."""
+    """The vehicle and plant settings for one closed-loop run."""
 
     vehicle: str = "cone_x_tmotor"
     variation: Variation = Variation()
@@ -158,8 +54,12 @@ class PlantSpec:
     camera_timing: str | None = None
     camera_fps: float | None = None
     camera_latency_ms: float | None = None
+    camera_latency_jitter_ms: float | None = None
+    camera_latency_jitter_max_ms: float | None = None
     wind: HarnessWind | None = None
     replace_wind: bool = False
+    external: bool = False
+    wind_from_rel_deg: float | None = None
 
     def __post_init__(self) -> None:
         if self.camera_fps is not None and (
@@ -181,6 +81,48 @@ class PlantSpec:
                 "camera_latency_ms must be a finite number >= 0, "
                 f"got {self.camera_latency_ms!r}"
             )
+        for name in (
+            "camera_latency_jitter_ms",
+            "camera_latency_jitter_max_ms",
+        ):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0.0
+            ):
+                raise ValueError(
+                    f"{name} must be a finite number >= 0, got {value!r}"
+                )
+        rel = self.wind_from_rel_deg
+        if rel is not None:
+            if not self.replace_wind:
+                raise ValueError("wind_from_rel_deg requires replace_wind=True")
+            if (
+                isinstance(rel, bool)
+                or not isinstance(rel, (int, float))
+                or not math.isfinite(rel)
+                or not 0.0 <= rel < 360.0
+            ):
+                raise ValueError(
+                    "wind_from_rel_deg must be a finite number in [0, 360), "
+                    f"got {rel!r}"
+                )
+
+
+def _target_bearing_deg(world: World) -> float | None:
+    """Bearing to the target at time zero, clockwise from north."""
+    target = next((obj for obj in world.scene if obj.name == world.target), None)
+    if target is None:
+        raise ValueError(f"world has no target named {world.target!r}")
+    position = np.asarray(target.position(0), dtype=float)
+    if position.shape != (3,) or not np.all(np.isfinite(position)):
+        raise ValueError("target position at time zero must be 3 finite numbers")
+    north, east = float(position[0]), float(position[1])
+    if math.hypot(north, east) == 0.0:
+        return None
+    return math.degrees(math.atan2(east, north)) % 360.0
 
 
 def plant_wind(world_wind: HarnessWind | None, seed: int) -> Wind | None:
@@ -204,12 +146,226 @@ def plant_wind(world_wind: HarnessWind | None, seed: int) -> Wind | None:
     )
 
 
+def _finite_number(value: Any) -> float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return float(value)
+
+
+def _finite_time(value: Any) -> int | float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return value
+
+
+def _vector(value: Any) -> tuple[float, float, float] | None:
+    try:
+        values = tuple(value)
+    except TypeError:
+        return None
+    if len(values) != 3:
+        return None
+    numbers: list[float] = []
+    for item in values:
+        number = _finite_number(item)
+        if number is None:
+            return None
+        numbers.append(number)
+    return numbers[0], numbers[1], numbers[2]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PassSample:
+    t_ms: int | float
+    position: tuple[float, float, float]
+    target: tuple[float, float, float] | None
+    velocity: tuple[float, float, float] | None
+
+
+def _truth_sample(sample: Any, target: str | None) -> _PassSample | None:
+    """Return one sample's usable values, or ``None`` when it is malformed."""
+    try:
+        t_ms = _finite_time(sample.t_ms)
+        pose = _vector(sample.pose.pos_ned)
+        objects = sample.objects
+        target_pos = _vector(objects[target]) if isinstance(objects, Mapping) else None
+        velocity = _vector(sample.vel_ned)
+    except (AttributeError, KeyError, TypeError):
+        return None
+    if t_ms is None or pose is None:
+        return None
+    return _PassSample(
+        t_ms=t_ms,
+        position=pose,
+        target=target_pos,
+        velocity=velocity,
+    )
+
+
+def _nearest_sample(
+    samples: Sequence[_PassSample],
+    t_ms: float | None,
+) -> _PassSample | None:
+    if t_ms is None or not samples:
+        return None
+    return min(samples, key=lambda sample: abs(sample.t_ms - t_ms))
+
+
+def pass_report(
+    samples: Sequence[TruthSample],
+    target: str | None,
+    engaged_t_ms: int | None,
+    commit_t_ms: int | None,
+    pass_end_t_ms: int | None,
+) -> dict[str, Any]:
+    """Describe the true approach to the target around one committed pass."""
+    engaged_t_ms = _finite_time(engaged_t_ms)
+    commit_t_ms = _finite_time(commit_t_ms)
+    pass_end_t_ms = _finite_time(pass_end_t_ms)
+    try:
+        sample_list = list(samples)
+    except TypeError:
+        sample_list = []
+    valid: list[_PassSample] = []
+    for sample in sample_list:
+        item = _truth_sample(sample, target)
+        if item is not None:
+            valid.append(item)
+
+    engage = _nearest_sample(valid, engaged_t_ms)
+    commit = _nearest_sample(valid, commit_t_ms)
+    used_samples: set[int] = set()
+
+    range_at_commit_m = None
+    speed_at_commit_mps = None
+    if commit is not None:
+        if commit.target is not None:
+            delta = tuple(
+                commit.position[axis] - commit.target[axis] for axis in range(3)
+            )
+            range_at_commit_m = math.sqrt(sum(value * value for value in delta))
+            used_samples.add(id(commit))
+        if commit.velocity is not None:
+            speed_at_commit_mps = math.sqrt(
+                sum(value * value for value in commit.velocity)
+            )
+            used_samples.add(id(commit))
+
+    along_at_commit_m = None
+    if engage is not None and commit is not None:
+        if engage.target is not None and commit.target is not None:
+            toward_target_ne = (
+                engage.target[0] - engage.position[0],
+                engage.target[1] - engage.position[1],
+            )
+            length = math.hypot(*toward_target_ne)
+            if length > 0.0:
+                separation_ne = (
+                    commit.target[0] - commit.position[0],
+                    commit.target[1] - commit.position[1],
+                )
+                along_at_commit_m = (
+                    separation_ne[0] * toward_target_ne[0]
+                    + separation_ne[1] * toward_target_ne[1]
+                ) / length
+                used_samples.update((id(engage), id(commit)))
+
+    closest_run_m = None
+    closest_run_t_ms = None
+    if engaged_t_ms is not None and pass_end_t_ms is not None:
+        window = [
+            item
+            for item in valid
+            if engaged_t_ms <= item.t_ms <= pass_end_t_ms
+            and item.target is not None
+        ]
+        if window:
+            used_samples.update(id(item) for item in window)
+            closest = min(
+                window,
+                key=lambda item: sum(
+                    (item.position[axis] - item.target[axis]) ** 2
+                    for axis in range(3)
+                ),
+            )
+            if closest.target is not None:
+                closest_run_m = math.sqrt(
+                    sum(
+                        (closest.position[axis] - closest.target[axis]) ** 2
+                        for axis in range(3)
+                    )
+                )
+                closest_run_t_ms = closest.t_ms
+
+    closest_minus_commit_ms = None
+    if closest_run_t_ms is not None and commit_t_ms is not None:
+        difference = closest_run_t_ms - commit_t_ms
+        if isinstance(difference, float) and difference.is_integer():
+            closest_minus_commit_ms = int(difference)
+        else:
+            closest_minus_commit_ms = difference
+
+    return {
+        "target": target,
+        "engaged_t_ms": engaged_t_ms,
+        "commit_t_ms": commit_t_ms,
+        "pass_end_t_ms": pass_end_t_ms,
+        "range_at_commit_m": range_at_commit_m,
+        "along_at_commit_m": along_at_commit_m,
+        "speed_at_commit_mps": speed_at_commit_mps,
+        "closest_run_m": closest_run_m,
+        "closest_run_t_ms": closest_run_t_ms,
+        "closest_minus_commit_ms": closest_minus_commit_ms,
+        "samples": len(used_samples),
+    }
+
+
+def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
+    """Read engaged, commit and pass-end event times from mission records."""
+    recording = getattr(result, "recording", None)
+    if not isinstance(recording, (str, Path)):
+        return None, None, None
+    engaged_t_ms = None
+    commit_t_ms = None
+    pass_end_t_ms = None
+    try:
+        for record in read_records(recording):
+            if record.stream is not Stream.MISSION_STATE:
+                continue
+            if not isinstance(record.packet, MissionStatePacket):
+                continue
+            for event in record.packet.events:
+                if engaged_t_ms is None and event.name.startswith("engaged:"):
+                    engaged_t_ms = int(event.t)
+                if commit_t_ms is None and event.name.startswith("commit:"):
+                    commit_t_ms = int(event.t)
+                if pass_end_t_ms is None and event.name.startswith("transition:TOUCH->"):
+                    pass_end_t_ms = int(event.t)
+    except Exception:  # noqa: BLE001 - keep any event times already read
+        pass
+    return engaged_t_ms, commit_t_ms, pass_end_t_ms
+
+
 class FullsimLoop(ClosedLoop):
-    """The [S0] closed loop with the fullsim reference plant as its physics."""
+    """The [S0] closed loop with a local or external fullsim bridge.
+
+    Start an external bridge on the same instance, with the same vehicle,
+    variation and ``--physics-hz``. The bridge must also supply the world's wind.
+    The loop records the declared settings without checking the other process.
+    """
 
     def __init__(self, spec: RunSpec, plant: PlantSpec) -> None:
         super().__init__(spec)
         self.plant_spec = plant
+        self.target_bearing_deg = _target_bearing_deg(self.world)
         world = self.world
         if plant.camera_timing is not None:
             world = replace(
@@ -221,10 +377,29 @@ class FullsimLoop(ClosedLoop):
             camera_updates["fps"] = plant.camera_fps
         if plant.camera_latency_ms is not None:
             camera_updates["latency_ms"] = plant.camera_latency_ms
+        if plant.camera_latency_jitter_ms is not None:
+            camera_updates["latency_jitter_ms"] = plant.camera_latency_jitter_ms
+        if plant.camera_latency_jitter_max_ms is not None:
+            camera_updates["latency_jitter_max_ms"] = (
+                plant.camera_latency_jitter_max_ms
+            )
         if camera_updates:
             world = replace(world, camera=replace(world.camera, **camera_updates))
         if plant.replace_wind:
-            world = replace(world, wind=plant.wind)
+            wind = plant.wind
+            if wind is not None and plant.wind_from_rel_deg is not None:
+                if self.target_bearing_deg is None:
+                    raise ValueError(
+                        "wind_from_rel_deg needs a target away from the start point"
+                    )
+                wind = replace(
+                    wind,
+                    from_deg=(
+                        self.target_bearing_deg + plant.wind_from_rel_deg
+                    )
+                    % 360.0,
+                )
+            world = replace(world, wind=wind)
         if world is not self.world:
             self.world = world
             self.script = Script(
@@ -234,14 +409,17 @@ class FullsimLoop(ClosedLoop):
             )
             self._switch = self.script.initial_switch
         self.model = apply_variation(load_model(plant.vehicle), plant.variation)
-        self.sim = Simulator(
-            self.model,
-            ReferencePlant(self.model),
-            wind=plant_wind(self.world.wind, spec.seed),
-            physics_hz=plant.physics_hz,
-        )
+        self.sim: Simulator | None = None
         self.bridge: SimBridge | None = None
-        self.bridge_counters = BridgeCounters()
+        self.bridge_counters: BridgeCounters | None = None
+        if not plant.external:
+            self.sim = Simulator(
+                self.model,
+                ReferencePlant(self.model),
+                wind=plant_wind(self.world.wind, spec.seed),
+                physics_hz=plant.physics_hz,
+            )
+            self.bridge_counters = BridgeCounters()
 
     def _extra_params(self) -> dict[str, float]:
         extra = {name: float(value) for name, value in FLTMODE_PARAMS.items()}
@@ -270,9 +448,14 @@ class FullsimLoop(ClosedLoop):
         )
 
     def run(self) -> RunResult:
-        """Serve the bridge before SITL starts, then score through the parent."""
-        spec = self.spec
-        bridge = SimBridge(self.sim, instance=spec.instance)
+        """Fly through the harness and record the plant settings."""
+        result = super().run() if self.sim is None else self._run_reference(self.sim)
+        self._write_plant()
+        self._write_pass(result)
+        return result
+
+    def _run_reference(self, sim: Simulator) -> RunResult:
+        bridge = SimBridge(sim, instance=self.spec.instance)
         self.bridge = bridge
         stop = threading.Event()
         thread = threading.Thread(target=bridge.serve, args=(stop,), daemon=True)
@@ -280,7 +463,7 @@ class FullsimLoop(ClosedLoop):
         try:
             thread.start()
             started = True
-            result = super().run()
+            return super().run()
         finally:
             stop.set()
             try:
@@ -289,12 +472,10 @@ class FullsimLoop(ClosedLoop):
             finally:
                 self.bridge_counters = bridge.counters
                 bridge.close()
-        self._write_plant()
-        return result
 
     def _write_plant(self) -> None:
         doc = {
-            "plant": PLANT_NAME,
+            "plant": "external" if self.plant_spec.external else PLANT_NAME,
             "vehicle": self.model.name,
             "model_id": self.model.model_id(),
             "variation": asdict(self.plant_spec.variation),
@@ -302,16 +483,46 @@ class FullsimLoop(ClosedLoop):
             "camera_timing": self.plant_spec.camera_timing,
             "camera_fps": self.plant_spec.camera_fps,
             "camera_latency_ms": self.plant_spec.camera_latency_ms,
+            "camera_latency_jitter_ms": self.plant_spec.camera_latency_jitter_ms,
+            "camera_latency_jitter_max_ms": (
+                self.plant_spec.camera_latency_jitter_max_ms
+            ),
             "wind": None if self.world.wind is None else self.world.wind.to_obj(),
+            "target_bearing_deg": self.target_bearing_deg,
+            "wind_from_rel_deg": self.plant_spec.wind_from_rel_deg,
             "fc_params": self._fc_settings(),
-            "bridge_counters": asdict(self.bridge_counters),
+            "bridge_counters": (
+                None if self.bridge_counters is None else asdict(self.bridge_counters)
+            ),
         }
+        if self.plant_spec.external and self.world.wind is not None:
+            doc["wind_applied_by"] = "external"
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
 
+    def _write_pass(self, result: Any) -> None:
+        """Write the approach report without changing the run result."""
+        try:
+            engaged_t_ms, commit_t_ms, pass_end_t_ms = _mission_times(result)
+            target = self.world.target if isinstance(self.world.target, str) else None
+            try:
+                doc = pass_report(
+                    self.truth_samples,
+                    target,
+                    engaged_t_ms,
+                    commit_t_ms,
+                    pass_end_t_ms,
+                )
+            except Exception:  # noqa: BLE001 - retain a valid null report
+                doc = pass_report((), target, None, None, None)
+            text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
+            (self.spec.out_dir / "pass.json").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001 - reporting must not raise after a run
+            return
+
 
 def run_fullsim(spec: RunSpec, plant: PlantSpec) -> RunResult:
-    """Run one closed-loop scenario seed on the fullsim reference plant."""
+    """Run one closed-loop scenario seed on fullsim physics."""
     return FullsimLoop(spec, plant).run()
 
 
@@ -321,6 +532,7 @@ __all__ = [
     "PlantSpec",
     "Variation",
     "apply_variation",
+    "pass_report",
     "plant_wind",
     "run_fullsim",
 ]

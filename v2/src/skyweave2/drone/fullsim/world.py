@@ -21,9 +21,9 @@ The truth box follows the rule of ``harness.camera_sim``: the pinhole image
 of a flat object of the balloon's size at the balloon's depth, then the
 lens's distortion (V-D11).
 
-Not here yet: a detector on the pictures, the packets to the companion, and
-the time-stamp errors of SIM-F26 (``harness.camera_sim`` has those for
-synthetic boxes). The camera sits at the centre of mass unless
+``percepd_feed`` checks the pictures through a detector. The time-stamp
+errors of SIM-F26 are still in ``harness.camera_sim`` for synthetic boxes.
+The camera sits at the centre of mass unless
 ``camera_pos_b`` says otherwise; its place on the tower is not recorded.
 """
 
@@ -108,9 +108,16 @@ class FrameRecord:
     step: int  # physics step count at the frame
     t_s: float  # simulator time
     truth: TruthBox | None  # None: behind the camera, or past the lens model
-    image: np.ndarray | None = None  # (height, width, 3) uint8, after the sensor step
+    image: np.ndarray | None = None  # RGB (height, width, 3) uint8, after the sensor step
     gain: float | None = None
     raw_mean: float | None = None  # mean level of the render before the sensor step
+
+
+def red_pixels(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Row and column indices of the red pixels in an RGB picture."""
+    rgb = np.asarray(image)[..., :3].astype(np.int32)
+    red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    return np.nonzero((red > 60) & (red > 2 * green) & (red > 2 * blue))
 
 
 def red_centre(image: np.ndarray) -> tuple[float, float, int] | None:
@@ -121,9 +128,7 @@ def red_centre(image: np.ndarray) -> tuple[float, float, int] | None:
     paths (the renderer's camera, and the lens model), so a difference is an error in
     the camera's set-up or a late picture. A pixel index is the pixel's centre ([C2]).
     """
-    rgb = np.asarray(image)[..., :3].astype(np.int32)
-    red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    rows, cols = np.nonzero((red > 60) & (red > 2 * green) & (red > 2 * blue))
+    rows, cols = red_pixels(image)
     if rows.size < 4:
         return None
     return float(cols.mean()), float(rows.mean()), int(rows.size)
@@ -153,7 +158,11 @@ def truth_box(
 
 
 class World:
-    """One vehicle, at most one balloon, one camera. No I/O."""
+    """One vehicle, at most one balloon, one camera. No I/O.
+
+    A renderer can capture the scene through ``render`` or paint the truth box
+    through ``render_truth``. Both supply RGB pixels for the same sensor step.
+    """
 
     def __init__(
         self,
@@ -163,6 +172,7 @@ class World:
         camera: CameraModel | None = None,
         camera_pos_b: Sequence[float] = (0.0, 0.0, 0.0),
         render: Callable[[], np.ndarray] | None = None,
+        render_truth: Callable[[TruthBox | None], np.ndarray] | None = None,
         sensor: SensorModel | None = None,
         seed: int = 0,
     ) -> None:
@@ -171,6 +181,7 @@ class World:
         self.camera = camera or sim_camera()
         self.camera_pos_b = np.asarray(camera_pos_b, dtype=float)
         self.render = render
+        self.render_truth = render_truth
         self.sensor = sensor or SensorModel()
         self.seed = int(seed)
         self.frame_every = frame_every_steps(sim.physics_hz)
@@ -206,8 +217,12 @@ class World:
                 self.balloon.position_ned(),
                 self.balloon.model.diameter_m,
             )
-        if self.render is None:
+        if self.render_truth is not None:
+            picture = self.render_truth(truth)
+        elif self.render is not None:
+            picture = self.render()
+        else:
             return FrameRecord(index, self.sim.steps, sample.t, truth)
-        rgb = np.asarray(self.render())[..., :3]  # a renderer may add an alpha channel
+        rgb = np.asarray(picture)[..., :3]  # a renderer may add an alpha channel
         image, gain = self.sensor.apply(rgb, seed=self.seed, frame=index)
         return FrameRecord(index, self.sim.steps, sample.t, truth, image, gain, float(rgb.mean()))
