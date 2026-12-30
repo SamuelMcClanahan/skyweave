@@ -10,7 +10,8 @@ variation, FC settings and any local bridge counters. ``pass.json`` records
 the true approach around the committed pass. ``detect.json`` summarizes the
 packets and stage times for a painted run.
 Provisional timed SIM_* changes ([X15]) use the harness's SERIAL0 pilot link
-and are recorded in ``faults.json``.
+and are recorded in ``faults.json`` with FC ``STATUSTEXT`` messages seen after
+the first write.
 """
 
 from __future__ import annotations
@@ -55,8 +56,12 @@ from skyweave2.drone.recording import Stream, read_records
 from skyweave2.drone.sitl import PilotLink, SitlInstance
 
 PLANT_NAME = "fullsim-reference"
+PICTURE_WALL_SCALE = 8.0
+"""Provisional wall-clock allowance multiplier for painted-picture runs."""
+
 _PARAM_RETRY_MS = 250
 _PARAM_MAX_ATTEMPTS = 4
+_FC_TEXT_LIMIT = 200
 
 
 @dataclass
@@ -73,11 +78,13 @@ class _FaultPilot:
     def __init__(self, pilot: PilotLink) -> None:
         self._pilot = pilot
         self.param_values: list[Any] = []
+        self.status_texts: list[Any] = []
 
     def poll(self) -> list[Any]:
         messages = self._pilot.poll()
         # Saving a vector parameter can return all three axes in one batch.
         self.param_values = [msg for msg in messages if msg.get_type() == "PARAM_VALUE"]
+        self.status_texts = [msg for msg in messages if msg.get_type() == "STATUSTEXT"]
         return messages
 
     def __getattr__(self, name: str) -> Any:
@@ -106,6 +113,7 @@ class PlantSpec:
     sensor_step: bool = True
     sitl_params: Mapping[str, float] | None = None
     faults: tuple[Fault, ...] = ()
+    wall_scale: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.faults, tuple) or any(
@@ -120,6 +128,18 @@ class PlantSpec:
             raise ValueError(f"detector must be 'red' or 'onnx', got {self.detector!r}")
         if not isinstance(self.sensor_step, bool):
             raise ValueError("sensor_step must be a bool")
+        if self.wall_scale is not None:
+            if (
+                isinstance(self.wall_scale, bool)
+                or not isinstance(self.wall_scale, (int, float))
+                or not math.isfinite(self.wall_scale)
+                or self.wall_scale < 1.0
+            ):
+                raise ValueError(
+                    "wall_scale must be a finite number >= 1, "
+                    f"got {self.wall_scale!r}"
+                )
+            object.__setattr__(self, "wall_scale", float(self.wall_scale))
         if self.detector_model is not None and not isinstance(self.detector_model, Path):
             raise ValueError("detector_model must be a Path")
         if self.detector == "onnx":
@@ -203,6 +223,13 @@ class PlantSpec:
                     "wind_from_rel_deg must be a finite number in [0, 360), "
                     f"got {rel!r}"
                 )
+
+    @property
+    def effective_wall_scale(self) -> float:
+        """Provisional wall-clock allowance multiplier for this plant."""
+        if self.wall_scale is not None:
+            return self.wall_scale
+        return PICTURE_WALL_SCALE if self.pictures is not None else 1.0
 
 
 def _target_bearing_deg(world: World) -> float | None:
@@ -616,6 +643,7 @@ class FullsimLoop(ClosedLoop):
             self._switch = self.script.initial_switch
         self.model = apply_variation(load_model(plant.vehicle), plant.variation)
         self.fault_scheduler = FaultScheduler(plant.faults) if plant.faults else None
+        self.fc_texts: list[dict[str, Any]] = []
         self._param_exchanges: dict[str, _ParamExchange] = {}
         self._launch_values: dict[str, float] = {}
         if plant.faults:
@@ -675,6 +703,26 @@ class FullsimLoop(ClosedLoop):
         for msg in self.pilot.param_values:
             if (msg.get_srcSystem(), msg.get_srcComponent()) == self.fc_ids:
                 self._fault_param_value(msg)
+        first_write_ms = min(
+            (
+                write.sent_ms
+                for write in self.fault_scheduler.writes
+                if write.sent_ms is not None
+            ),
+            default=None,
+        )
+        t_ms = self._sim_now()
+        if first_write_ms is None or t_ms is None or t_ms < first_write_ms:
+            return
+        for msg in self.pilot.status_texts:
+            if len(self.fc_texts) >= _FC_TEXT_LIMIT:
+                break
+            if (msg.get_srcSystem(), msg.get_srcComponent()) != self.fc_ids:
+                continue
+            text = msg.text
+            if isinstance(text, bytes):
+                text = text.decode("utf-8", errors="replace")
+            self.fc_texts.append({"t_ms": t_ms, "text": str(text)})
 
     def _fault_param_value(self, msg: Any) -> None:
         name = msg.param_id
@@ -748,6 +796,9 @@ class FullsimLoop(ClosedLoop):
             self.fault_scheduler.sent(write, t_ms, self._launch_values[write.name])
         exchange.last_sent_ms = t_ms
         exchange.attempts += 1
+
+    def _loop(self, wall_limit_s: float) -> None:
+        super()._loop(wall_limit_s * self.plant_spec.effective_wall_scale)
 
     def _picture_camera(self, config: CameraSimConfig, t0_ms: int) -> PictureCamera:
         assert self.picture_runtime is not None
@@ -884,6 +935,9 @@ class FullsimLoop(ClosedLoop):
             }
         if self.plant_spec.faults:
             doc["faults"] = [fault.to_text() for fault in self.plant_spec.faults]
+        # Only a given scale is written: the default of a route is not a setting.
+        if self.plant_spec.wall_scale is not None:
+            doc["wall_scale"] = self.plant_spec.wall_scale
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
 
@@ -895,6 +949,7 @@ class FullsimLoop(ClosedLoop):
                 "status": "Provisional",
                 "faults": [fault.to_text() for fault in self.plant_spec.faults],
                 "writes": [asdict(write) for write in self.fault_scheduler.writes],
+                "fc_texts": self.fc_texts,
             }
             text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
             (self.spec.out_dir / "faults.json").write_text(text, encoding="utf-8")

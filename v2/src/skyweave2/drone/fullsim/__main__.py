@@ -283,6 +283,7 @@ def _loop(args: argparse.Namespace) -> int:
             sensor_step=args.sensor_step,
             sitl_params=dict(args.sitl_param),
             faults=tuple(parse_fault(text) for text in args.fault),
+            wall_scale=args.wall_scale,
         )
         seeds = {
             args.scenario: plan_seeds(
@@ -528,6 +529,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="loop: maximum camera latency jitter in milliseconds (>= 0)",
     )
     p.add_argument("--speedup", type=float, default=None)
+    p.add_argument(
+        "--wall-scale",
+        type=float,
+        default=None,
+        help="loop: wall-clock timeout multiplier (finite and >= 1)",
+    )
     p.add_argument("--seed", type=int, required=True, help="seed of the gusts or loop run")
     p.add_argument("--wind-ned", type=float, nargs=3, default=(0.0, 0.0, 0.0),
                    metavar=("N", "E", "D"), help="air velocity, m/s")  # fmt: skip

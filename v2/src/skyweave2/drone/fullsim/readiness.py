@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from skyweave2.drone.fullsim.faults import Fault, parse_fault
 from skyweave2.drone.fullsim.loop import PlantSpec
 from skyweave2.drone.fullsim.sweep import (
     Case,
@@ -32,6 +33,7 @@ from skyweave2.drone.fullsim.sweep import (
     _stats,
     _Task,
     _uint32,
+    _wall_scale,
     git_revision,
     plan_id,
 )
@@ -64,9 +66,12 @@ _SUITE_KEYS = _SUITE_REQUIRED | {
     "camera_timing",
     "min_hits",
     "known",
+    "wall_scale",
+    "faults",
 }
 _EXPECTATIONS = ("hit", "safe", "report")
 _OUTPUT_NAMES = {"readiness.json", "readiness.md"}
+_SUITE_MARKER = ".skyweave-readiness-suite"
 _ABSOLUTE_PATH = re.compile(
     r"(?<![A-Za-z0-9_.-])/(?:[^\s,;:'\")]+/)*[^\s,;:'\")]*"
     r"|[A-Za-z]:\\(?:[^\s,;:'\")]+\\?)*"
@@ -93,6 +98,8 @@ class ReadinessSuite:
     expect: str
     min_hits: int | None
     known: str | None
+    wall_scale: float | None
+    faults: tuple[Fault, ...]
 
     @property
     def run_count(self) -> int:
@@ -107,6 +114,8 @@ class ReadinessSuite:
             pictures=self.pictures,
             detector=self.detector,
             sensor_step=self.sensor_step,
+            wall_scale=self.wall_scale,
+            faults=self.faults,
         )
 
     def plant_spec(self, vehicle: str, seed: int) -> PlantSpec:
@@ -127,6 +136,8 @@ class ReadinessSuite:
             "expect": self.expect,
             "min_hits": self.min_hits,
             "known": self.known,
+            "wall_scale": self.wall_scale,
+            "faults": [fault.to_text() for fault in self.faults],
         }
 
 
@@ -203,6 +214,23 @@ def _suite_values(
     return {name: sequence[0] for name, sequence in grid.values}
 
 
+def _suite_faults(raw: Mapping[str, Any], where: str) -> tuple[Fault, ...]:
+    if "faults" not in raw:
+        return ()
+    values = raw["faults"]
+    if not isinstance(values, list):
+        raise ValueError(f"{where}: faults must be a list of fault texts")
+    faults: list[Fault] = []
+    for index, text in enumerate(values):
+        if not isinstance(text, str):
+            raise ValueError(f"{where}: faults[{index}] must be a string")
+        try:
+            faults.append(parse_fault(text))
+        except ValueError as exc:
+            raise ValueError(f"{where}: faults[{index}]: {exc}") from exc
+    return tuple(faults)
+
+
 def _suite_from_obj(raw: Any, index: int) -> ReadinessSuite:
     where = f"suite {index + 1}"
     if not isinstance(raw, Mapping):
@@ -242,6 +270,8 @@ def _suite_from_obj(raw: Any, index: int) -> ReadinessSuite:
     pictures, detector, sensor_step = _picture_options(raw, where)
     camera_timing = _suite_camera_timing(raw, where)
     values = _suite_values(raw, camera_timing, where)
+    wall_scale = _wall_scale(raw, where)
+    faults = _suite_faults(raw, where)
 
     expect = raw["expect"]
     if not isinstance(expect, str) or expect not in _EXPECTATIONS:
@@ -286,6 +316,8 @@ def _suite_from_obj(raw: Any, index: int) -> ReadinessSuite:
         expect=expect,
         min_hits=min_hits,
         known=raw_known,
+        wall_scale=wall_scale,
+        faults=faults,
     )
 
 
@@ -498,7 +530,42 @@ def _end_reason(row: RunRow) -> str:
     return _portable_text(row.end_reason)
 
 
-def _run_output(row: RunRow, run_dir: Path) -> dict[str, Any]:
+def _faults_confirmed(
+    run_dir: Path, faults: tuple[Fault, ...]
+) -> bool | None:
+    """Whether every Provisional fault write recorded by the FC was confirmed."""
+    if not faults:
+        return None
+    try:
+        doc = json.loads((run_dir / "faults.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    if not isinstance(doc, Mapping):
+        return False
+    writes = doc.get("writes")
+    if not isinstance(writes, list) or not writes:
+        return False
+    expected_writes = sum(
+        1 + int(fault.hold_ms is not None) for fault in faults
+    )
+    if len(writes) != expected_writes:
+        return False
+    for write in writes:
+        if not isinstance(write, Mapping):
+            return False
+        confirmed_ms = write.get("confirmed_ms")
+        if (
+            isinstance(confirmed_ms, bool)
+            or not isinstance(confirmed_ms, (int, float))
+            or not math.isfinite(confirmed_ms)
+        ):
+            return False
+    return True
+
+
+def _run_output(
+    row: RunRow, run_dir: Path, faults: tuple[Fault, ...]
+) -> dict[str, Any]:
     detect = _detect_values(run_dir)
     return {
         "scenario": row.scenario,
@@ -517,6 +584,7 @@ def _run_output(row: RunRow, run_dir: Path) -> dict[str, Any]:
         "target_wholly_in_view": detect["target_wholly_in_view"],
         "target_found": detect["target_found"],
         "centre_error_px": detect["centre_error_px"],
+        "faults_confirmed": _faults_confirmed(run_dir, faults),
     }
 
 
@@ -570,10 +638,21 @@ def _evaluate_suite(
     complete = len(rows) == suite.run_count and bool(rows)
     all_normal = complete and all(normal)
     all_passed = complete and all(row.passed for row in rows)
+    run_outputs = [
+        _run_output(row, run_dir, suite.faults)
+        for row, run_dir in zip(rows, run_dirs, strict=True)
+    ]
+    all_faults_confirmed = all(
+        output["faults_confirmed"] is not False for output in run_outputs
+    )
     if suite.expect == "report":
         verdict = "report"
     elif suite.expect == "safe":
-        verdict = "pass" if all_normal and all_passed else "fail"
+        verdict = (
+            "pass"
+            if all_normal and all_passed and all_faults_confirmed
+            else "fail"
+        )
     else:
         verdict = (
             "pass"
@@ -581,20 +660,22 @@ def _evaluate_suite(
                 all_normal
                 and all_passed
                 and all(hit_present)
+                and all_faults_confirmed
                 and counts["hits_in_pass"] >= (suite.min_hits or 0)
             )
             else "fail"
         )
 
-    run_outputs = [
-        _run_output(row, run_dir) for row, run_dir in zip(rows, run_dirs, strict=True)
-    ]
     breaking: list[dict[str, Any]] = []
     if verdict == "fail":
         for row, output, is_normal, has_hit in zip(
             rows, run_outputs, normal, hit_present, strict=True
         ):
-            broke = not is_normal or not row.passed
+            broke = (
+                not is_normal
+                or not row.passed
+                or output["faults_confirmed"] is False
+            )
             if suite.expect == "hit":
                 broke = broke or not has_hit or row.hit_in_pass is not True
             if broke:
@@ -742,14 +823,28 @@ def run_readiness(
     partial = suites is not None
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    suite_dirs: list[tuple[ReadinessSuite, Path]] = []
     for suite in selected:
         suite_dir = out_dir / suite.name
         if suite_dir.exists():
             if not suite_dir.is_dir():
                 raise ValueError(
-                    f"output path for suite {suite.name!r} is not a directory"
+                    f"refusing output path for suite {suite.name!r}: "
+                    f"{suite_dir} is not a directory"
                 )
+            marker = suite_dir / _SUITE_MARKER
+            if not marker.is_file() and any(suite_dir.iterdir()):
+                raise ValueError(
+                    f"refusing to replace output path for suite {suite.name!r}: "
+                    f"{suite_dir} has no {_SUITE_MARKER} marker"
+                )
+        suite_dirs.append((suite, suite_dir))
+
+    for _suite, suite_dir in suite_dirs:
+        if suite_dir.exists() and (suite_dir / _SUITE_MARKER).is_file():
             shutil.rmtree(suite_dir)
+        suite_dir.mkdir(parents=True, exist_ok=True)
+        (suite_dir / _SUITE_MARKER).touch(exist_ok=True)
 
     run_versions = versions()
     revision = git_revision(Path(__file__).resolve().parent)

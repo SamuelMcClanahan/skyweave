@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 import yaml
 
+from skyweave2.drone.fullsim.faults import Fault
 from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
 from skyweave2.drone.fullsim.model import known_sim_params
 from skyweave2.drone.harness.batch import plan_seeds, versions
@@ -154,6 +155,7 @@ class SweepPlan:
     pictures: str | None = None
     detector: str | None = None
     sensor_step: bool | None = None
+    wall_scale: float | None = None
 
     def to_obj(self) -> dict[str, Any]:
         out = {
@@ -175,6 +177,8 @@ class SweepPlan:
             out["detector"] = self.detector
         if self.sensor_step is not None:
             out["sensor_step"] = self.sensor_step
+        if self.wall_scale is not None:
+            out["wall_scale"] = self.wall_scale
         return out
 
 
@@ -189,6 +193,8 @@ class Case:
     pictures: str | None = None
     detector: str | None = None
     sensor_step: bool | None = None
+    wall_scale: float | None = None
+    faults: tuple[Fault, ...] = ()
 
     @property
     def axis_values(self) -> Mapping[str, float | None]:
@@ -273,6 +279,8 @@ class Case:
             detector="red" if self.detector is None else self.detector,
             sensor_step=True if self.sensor_step is None else self.sensor_step,
             sitl_params=sitl_params or None,
+            wall_scale=self.wall_scale,
+            faults=self.faults,
         )
 
     def to_obj(self) -> dict[str, Any]:
@@ -387,6 +395,16 @@ def _picture_options(
             f"{where}: sensor_step must be a boolean, got {sensor_step!r}"
         )
     return pictures, detector, sensor_step
+
+
+def _wall_scale(raw: Mapping[str, Any], where: str) -> float | None:
+    """Return an optional Provisional wall-clock multiplier."""
+    if "wall_scale" not in raw or raw["wall_scale"] is None:
+        return None
+    value = _finite_number(raw["wall_scale"], f"{where}: wall_scale")
+    if value < 1.0:
+        raise ValueError(f"{where}: wall_scale must be >= 1, got {raw['wall_scale']!r}")
+    return value
 
 
 def _axis_spec(name: Any, raw: Any) -> AxisSpec:
@@ -578,7 +596,13 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         "axes",
         "camera_timing",
     }
-    expected = required | {"grid", "pictures", "detector", "sensor_step"}
+    expected = required | {
+        "grid",
+        "pictures",
+        "detector",
+        "sensor_step",
+        "wall_scale",
+    }
     unknown = set(doc) - expected
     missing = required - set(doc)
     if unknown or missing:
@@ -591,6 +615,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
     vehicle = _required_string(doc, "vehicle")
     law = _required_string(doc, "law")
     pictures, detector, sensor_step = _picture_options(doc, "sweep plan")
+    wall_scale = _wall_scale(doc, "sweep plan")
 
     raw_scenarios = doc["scenarios"]
     if not isinstance(raw_scenarios, list) or not raw_scenarios:
@@ -653,6 +678,7 @@ def plan_from_obj(doc: Any) -> SweepPlan:
         pictures=pictures,
         detector=detector,
         sensor_step=sensor_step,
+        wall_scale=wall_scale,
     )
 
 
@@ -712,6 +738,7 @@ def cases(plan: SweepPlan, seed: int) -> list[Case]:
             pictures=plan.pictures,
             detector=plan.detector,
             sensor_step=plan.sensor_step,
+            wall_scale=plan.wall_scale,
         )
 
     out = [

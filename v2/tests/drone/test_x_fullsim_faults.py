@@ -322,11 +322,16 @@ def test_x15_cli_forwards_two_faults(probe_spec: RunSpec, monkeypatch: pytest.Mo
 
 @pytest.mark.slow
 @pytest.mark.sitl
-def test_x15_gps_glitch_reaches_estimator_and_replays(
+def test_x15_gps_glitch_is_reported_by_the_fc_and_replays(
     probe_spec: RunSpec,
     sitl_paths: SitlPaths,
 ) -> None:
-    """[X15], [X12], [F1] Confirm the live write and restore against pinned SITL."""
+    """[X15], [X12], [F1] Confirm the live glitch and restore against pinned SITL.
+
+    On 2026-12-29 the EKF rejected the 8 m GPS jump and reported ``GPS Glitch``;
+    the FC position estimate stayed within 0.073 m of truth. This is a simulator
+    result, Provisional, not an acceptance result.
+    """
     spec = replace(
         probe_spec,
         sitl_paths=sitl_paths,
@@ -360,6 +365,11 @@ def test_x15_gps_glitch_reaches_estimator_and_replays(
                 errors.append(math.dist(estimate[:2], truth[:2]))
     peak_error = max(errors, default=0.0)
     print(f"Peak horizontal FC estimate error during the hold {peak_error:.2f} m")
-    assert peak_error > 2.0, (
-        f"FC confirmed the fault, but peak estimate error was {peak_error:.3f} m"
+    assert any(
+        "gps glitch" in item["text"].casefold()
+        and item["t_ms"] > write["confirmed_ms"]
+        for item in report["fc_texts"]
+    ), (
+        "FC confirmed the GPS glitch parameter, but did not report GPS Glitch "
+        "afterward"
     )
