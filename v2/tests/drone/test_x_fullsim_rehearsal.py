@@ -142,6 +142,99 @@ def test_x17_the_token_is_fresh_and_fits_the_p5_pattern(tmp_path: Path) -> None:
     assert scrub_token(tmp_path / "absent.log", token) is False
 
 
+@pytest.mark.parametrize("failure", ["interrupt", "cleanup", "run"])
+def test_x17_scrubs_shutdown_output_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    """[X17], [P5c]: scrub both artifacts after the child flushes its final output."""
+    token = "synthetic-rehearsal-token"
+    recording = tmp_path / "flight.jsonl"
+    log = tmp_path / "companiond.log"
+    saved_report = tmp_path / "rehearsal.json"
+    interrupt = KeyboardInterrupt()
+    cleanup_error = RuntimeError("synthetic SITL cleanup failure")
+
+    def popen(_argv: list[str], *, stdout: Any, env: dict[str, str], **_: Any) -> Any:
+        child_token = env[UI_ENV_VAR]
+        proc = SimpleNamespace(returncode=None)
+
+        def terminate() -> None:
+            stdout.write(f"shutdown: {child_token}\n".encode("ascii"))
+            recording.write_text(json.dumps({"stream": child_token}) + "\n", encoding="ascii")
+            proc.returncode = 0
+
+        proc.terminate = terminate
+        proc.poll = lambda: proc.returncode
+        proc.wait = lambda timeout: proc.returncode
+        return proc
+
+    def stop_sitl() -> None:
+        if failure == "cleanup":
+            raise cleanup_error
+
+    def wait_for_end(*_: Any) -> str:
+        if failure == "interrupt":
+            raise interrupt
+        if failure == "run":
+            raise ValueError(f"synthetic error with {token}")
+        return "timeout"
+
+    def noop() -> None:
+        pass
+
+    bridge = SimpleNamespace(serve=lambda stop: stop.wait(), close=noop)
+    camera = SimpleNamespace(start=noop, stop=dict, kill=noop, send_truth=noop)
+    pilot = SimpleNamespace(
+        newest_rx_ms=1, step=noop, samples=[], rx_board_ms=[], truth_rerequests=0
+    )
+    sitl = SimpleNamespace(start=lambda **_: None, stop=stop_sitl)
+    monkeypatch.setattr(rehearsal, "check_ports_free", lambda **_: None)
+    monkeypatch.setattr(rehearsal, "new_token", lambda: token)
+    monkeypatch.setattr(rehearsal, "SimBridge", lambda *a, **k: bridge)
+    monkeypatch.setattr(rehearsal, "CameraChild", lambda *a: camera)
+    monkeypatch.setattr(rehearsal, "fullsim_sitl", lambda *a, **k: sitl)
+    monkeypatch.setattr(rehearsal, "PilotSide", lambda *a, **k: pilot)
+    monkeypatch.setattr(rehearsal, "UdpReceiver", lambda *a: SimpleNamespace(close=noop, poll=list))
+    monkeypatch.setattr(
+        rehearsal,
+        "subprocess",
+        SimpleNamespace(Popen=popen, STDOUT=subprocess.STDOUT, DEVNULL=subprocess.DEVNULL),
+    )
+    monkeypatch.setattr(rehearsal, "_wait_for_end", wait_for_end)
+    spec = RehearsalSpec(
+        scenario="S2",
+        seed=probe_seeds("S2", 1)[0],
+        out_dir=tmp_path,
+        sitl_paths=SitlPaths(binary=tmp_path / "not-run", parm=tmp_path / "not-read"),
+    )
+
+    if failure == "run":
+        report = run_rehearsal(spec)
+        assert report["end_reason"] == "error: ValueError"
+        assert report["companion"]["exit_status"] == 0
+        assert [p for p in report["problems"] if "held the UI token" in p] == [
+            f"{path.name} held the UI token ([P5c]); it was removed from the file"
+            for path in (log, recording)
+        ]
+        assert token not in saved_report.read_text(encoding="utf-8")
+    else:
+        error = interrupt if failure == "interrupt" else cleanup_error
+        with pytest.raises(type(error)) as caught:
+            run_rehearsal(spec)
+        assert caught.value is error
+        assert not saved_report.exists()
+
+    assert log.read_text(encoding="ascii") == "shutdown: [token removed]\n"
+    assert recording.read_text(encoding="ascii") == '{"stream": "[token removed]"}\n'
+    captured = capsys.readouterr()
+    assert token not in captured.out + captured.err
+    if failure == "run":
+        assert "synthetic error with [token removed]" in captured.err
+
+
 # ---------------------------------------------------------------------------
 # Ports and children
 # ---------------------------------------------------------------------------

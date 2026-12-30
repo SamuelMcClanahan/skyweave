@@ -200,7 +200,7 @@ COMPANIOND_CLI_GAPS = (
 _EKF_GPS_TEXTS = ("EKF3 IMU0 is using GPS", "EKF3 IMU1 is using GPS")
 _PREARM_BIT = mavlink2.MAV_SYS_STATUS_PREARM_CHECK
 _TRUTH_WIRE = struct.Struct("<qq6d")  # board ms, simulator ms, N, E, D, roll, pitch, yaw
-_TOKEN_REMOVED = b"[token removed]"
+_TOKEN_REMOVED = "[token removed]"
 
 _ORDER_START: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("the prime's ack", ("cmd:prime:accepted",)),
@@ -346,7 +346,7 @@ def scrub_token(path: Path, token: str) -> bool:
     secret = token.encode("ascii")
     if secret not in data:
         return False
-    path.write_bytes(data.replace(secret, _TOKEN_REMOVED))
+    path.write_bytes(data.replace(secret, _TOKEN_REMOVED.encode("ascii")))
     return True
 
 
@@ -1397,8 +1397,16 @@ def run_rehearsal(spec: RehearsalSpec) -> dict[str, Any]:
     t_end_s = time.monotonic()
     argv: list[str] = []
     proc: subprocess.Popen[bytes] | None = None
+    found: list[str] = []
+
+    def scrub_artifact(path: Path) -> None:
+        if scrub_token(path, token):
+            found.append(path.name)
 
     with ExitStack() as stack:
+        # Scrub after shutdown and log close, even if the run or cleanup raises.
+        stack.callback(scrub_artifact, recording)
+        stack.callback(scrub_artifact, log_path)
         try:
             sim = Simulator(
                 model,
@@ -1493,7 +1501,7 @@ def run_rehearsal(spec: RehearsalSpec) -> dict[str, Any]:
                 stack.callback(worker.stop)  # before their sockets close
                 worker.start()
 
-            end_reason = _wait_for_end(spec, proc, pilot, operator, camera, workers, clock)
+            end_reason = _wait_for_end(spec, proc, pilot, operator, camera, workers, clock, token)
             t_end_s = time.monotonic()
             # percepd first: a packet to a port the companion has closed is no send error.
             camera_report = camera.stop()
@@ -1504,13 +1512,13 @@ def run_rehearsal(spec: RehearsalSpec) -> dict[str, Any]:
             operator.step()  # what the companion published last
         except Exception as exc:  # noqa: BLE001 - the report carries it; clean-up follows
             # The text can hold a machine path, so the report gets the type only.
-            print(f"rehearsal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            detail = str(exc).replace(token, _TOKEN_REMOVED)
+            print(f"rehearsal error: {type(exc).__name__}: {detail}", file=sys.stderr)
             end_reason = f"error: {type(exc).__name__}"
             t_end_s = time.monotonic()
 
     if proc is not None and exit_status is None:
         exit_status = proc.returncode  # stopped by the clean-up, after an error
-    found = [path.name for path in (log_path, recording) if scrub_token(path, token)]
     replay_exact, mismatch = replay_check(recording)
     states = operator.states if operator is not None else []
     t_flight_s = states[0][0] / 1000.0 if states else t_end_s
@@ -1570,6 +1578,7 @@ def _wait_for_end(
     camera: CameraChild,
     workers: Sequence[_Worker],
     clock: Clock,
+    token: str,
 ) -> str:
     """Wait for the landing, a dead child, a stuck launch or the time limit."""
     deadline = time.monotonic() + spec.timeout_s
@@ -1580,9 +1589,9 @@ def _wait_for_end(
             return "companion_exited"
         for worker in workers:
             if worker.error is not None:
+                detail = str(worker.error).replace(token, _TOKEN_REMOVED)
                 print(
-                    f"rehearsal error in {worker.name}: {type(worker.error).__name__}: "
-                    f"{worker.error}",
+                    f"rehearsal error in {worker.name}: {type(worker.error).__name__}: {detail}",
                     file=sys.stderr,
                 )
                 return f"error: {type(worker.error).__name__} in {worker.name}"
