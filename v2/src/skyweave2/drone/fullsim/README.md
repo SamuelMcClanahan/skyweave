@@ -178,9 +178,20 @@ like the rest:
   verdicts, the runs and the plan's `not_covered` lines; `ready_in_sim` is
   true when no `hit` or `safe` suite failed and all suites flew. It is a
   development result on probe seeds, never an acceptance result.
-- **[X17] The process rehearsal. Not built.** The real `companiond` process on
-  the board's clock, fed over UDP and commanded over its command port, flying
-  the simulator in real time. The number is kept for it (SIM-F56, XF-40).
+- **[X17] The process rehearsal.** `rehearsal.py`: `rehearse` starts the real
+  `companiond` process against SITL at speedup 1 on the reference plant. A
+  separate camera process feeds painted pictures through `percepd` with the
+  red-blob stand-in and sends [P1] detections over loopback UDP. The scripted
+  operator sends [P5] commands and receives acks; a ground-page poll of
+  `/state` supplies the heartbeat. The processes share the host's monotonic
+  clock. Unlike [X14], physics does not wait for the detector.
+  `rehearsal.json` lists the verdict and problems. It checks mission event
+  order, landing and disarm, a camera report, UDP send errors, a ground
+  heartbeat and a pace of at least 0.9 in the slowest 2 s window. S2 alone
+  requires `hit_in_pass` (XF-38). `companiond` must exit with status 0 on
+  SIGTERM and leave a complete `flight.jsonl` with the same mission packet
+  count as UDP and exact replay ([R3]). A UI token found in the recording or
+  `companiond.log` is removed and fails the run.
 - **[X18] Rendered pictures in the loop, on the external bridge.**
   `picture_service.py`: with `serve --pictures` the bridge process also
   answers on a loopback TCP port (18507 plus 10 for each instance). The loop
@@ -253,6 +264,9 @@ uv run python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --vehicle c
 # the readiness run: list the suites, then fly them ([X16])
 uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --list
 uv run python -m skyweave2.drone.fullsim readiness --seed 1 --plan configs/fullsim_readiness_e1_touch.yaml --out out/readiness --jobs 3
+
+# [X17] one rehearsal at a time (fixed UDP ports); use a fresh output directory
+uv run python -m skyweave2.drone.fullsim rehearse --scenario S2 --seed 1 --vehicle cone_x_tmotor --out out/rehearsal
 
 # tests
 uv run pytest tests/drone/test_x_fullsim.py tests/drone/test_x_fullsim_world.py   # fast
@@ -566,11 +580,11 @@ status checks landing and replay. A zero exit can accompany a failed scorecard
 (XF-43). Add `--strict` to require a passing scorecard as well. Read the
 contact result separately, including when it is null.
 
-### 6. Not built yet
+### 6. Scope of the results
 
-The ONNX detector in the loop on rendered pictures (on painted pictures it flew
-once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
-(not sanctioned).
+YOLOX ran on painted pictures (SIM-F58) and Isaac renders (SIM-F60, SIM-F62).
+The separate process rehearsal used the red detector on painted pictures.
+The up-looking pass of E2b remains outside the approved scope.
 
 ## Findings (logged, not built around)
 
@@ -790,11 +804,15 @@ once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
   bursts of dropped frames that outlast the coast limit kill the track, each
   loss costs a new search and a new approve, and that flight lost it six
   times before its budget ran out.
-- **XF-40** The process rehearsal ([X17]) is not built: the companion and
-  `percepd`'s pipeline fly in one process on the simulator's clock. The real
-  `companiond` process, its UDP ports, its command path, the board's clock,
-  real-time pace, start-up and shut-down are not flown closed loop. The
-  companion's command line also cannot set the camera model or the mount.
+- **XF-40** The [X17] SITL test passed on the Mac in the Linux container
+  (SIM-F61, S2, second probe seed). `rehearse` accepts S1, S2 and S5 on probe
+  seeds only, with the default forward camera: `companiond` cannot set the
+  lens or mount. Exact replay checks one recording, not repeatability across
+  runs (`repeatable: false`). The timing is the host's, not the Cubie's;
+  clock alignment cannot see a delay shared by all truth samples in a window.
+  This tests process integration, not rendered pictures, the flight detector,
+  hardware or physical contact. It is Provisional, not acceptance evidence,
+  and leaves `ready_in_sim` false (SIM-F57).
 - **XF-41** The `isaac` picture maker of [X18] delivered rendered images on the
   L40S with both detectors (SIM-F60, SIM-F62). The field/overcast results
   demonstrate the full image path for one scene. Still open are the first
