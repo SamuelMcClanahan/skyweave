@@ -46,7 +46,7 @@ from typing import Any
 
 from skyweave2.drone.fullsim.bridge import DEFAULT_PHYSICS_HZ, SimBridge, Simulator
 from skyweave2.drone.fullsim.forces import Wind
-from skyweave2.drone.fullsim.model import VehicleModel, load_model
+from skyweave2.drone.fullsim.model import VehicleModel, known_sim_params, load_model
 from skyweave2.drone.fullsim.rigid_body import Plant, ReferencePlant
 from skyweave2.drone.fullsim.variation import Variation, apply_variation
 
@@ -69,6 +69,31 @@ def _variation(args: argparse.Namespace) -> Variation:
         rotor_drag=args.rotor_drag,
         com_offset_m=tuple(args.com_offset),
     )
+
+
+def _sitl_param(text: str) -> tuple[str, float]:
+    name, separator, raw_value = text.partition("=")
+    if not separator or not name or not raw_value or name != name.strip():
+        raise argparse.ArgumentTypeError("expected NAME=VALUE")
+    if name == "SIM_RATE_HZ":
+        raise argparse.ArgumentTypeError(
+            "SIM_RATE_HZ belongs to the bridge (physics_hz)"
+        )
+    if name not in known_sim_params():
+        raise argparse.ArgumentTypeError(
+            f"{name!r} is not a SIM_* parameter of ArduCopter 4.7.0"
+        )
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must have a finite number value, got {raw_value!r}"
+        ) from exc
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must have a finite number value, got {raw_value!r}"
+        )
+    return name, value
 
 
 def _serve_model(args: argparse.Namespace) -> VehicleModel:
@@ -252,6 +277,7 @@ def _loop(args: argparse.Namespace) -> int:
             detector=args.detector,
             detector_model=args.model,
             sensor_step=args.sensor_step,
+            sitl_params=dict(args.sitl_param),
         )
         seeds = {
             args.scenario: plan_seeds(
@@ -431,6 +457,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default=(0.0, 0.0, 0.0),
         metavar=("X", "Y", "Z"),
         help="loop or serve: body-frame CoM offset, m",
+    )
+    p.add_argument(
+        "--sitl-param",
+        action="append",
+        default=[],
+        type=_sitl_param,
+        metavar="NAME=VALUE",
+        help="loop: extra ArduPilot SIM_* sensor error parameter (repeatable)",
     )
     p.add_argument(
         "--external", action="store_true",

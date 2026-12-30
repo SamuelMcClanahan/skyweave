@@ -32,7 +32,7 @@ from skyweave2.drone.fullsim.bridge import (
     Simulator,
 )
 from skyweave2.drone.fullsim.forces import Wind
-from skyweave2.drone.fullsim.model import load_model
+from skyweave2.drone.fullsim.model import known_sim_params, load_model
 from skyweave2.drone.fullsim.percepd_feed import RedBlobBackend
 from skyweave2.drone.fullsim.picture_camera import PictureCamera, PictureRuntime
 from skyweave2.drone.fullsim.rigid_body import ReferencePlant
@@ -72,6 +72,7 @@ class PlantSpec:
     detector: str = "red"
     detector_model: Path | None = None
     sensor_step: bool = True
+    sitl_params: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
         if self.pictures not in (None, "painted"):
@@ -91,6 +92,33 @@ class PlantSpec:
                 raise ValueError("--detector onnx needs --pictures painted")
         if self.detector == "red" and self.detector_model is not None:
             raise ValueError("--model requires --detector onnx")
+        if self.sitl_params is not None:
+            if not isinstance(self.sitl_params, Mapping):
+                raise ValueError(
+                    f"sitl_params must be a mapping, got {self.sitl_params!r}"
+                )
+            known = known_sim_params()
+            validated: dict[str, float] = {}
+            for name, value in self.sitl_params.items():
+                if name == "SIM_RATE_HZ":
+                    raise ValueError(
+                        "sitl_params: SIM_RATE_HZ belongs to the bridge (physics_hz)"
+                    )
+                if not isinstance(name, str) or name not in known:
+                    raise ValueError(
+                        f"sitl_params: {name!r} is not a SIM_* parameter of "
+                        "ArduCopter 4.7.0"
+                    )
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                ):
+                    raise ValueError(
+                        f"sitl_params: {name!r} must be a finite number, got {value!r}"
+                    )
+                validated[name] = float(value)
+            object.__setattr__(self, "sitl_params", validated)
         if self.camera_fps is not None and (
             isinstance(self.camera_fps, bool)
             or not isinstance(self.camera_fps, (int, float))
@@ -357,6 +385,114 @@ def pass_report(
     }
 
 
+def hit_report(
+    samples: Sequence[TruthSample],
+    target: str | None,
+    engaged_t_ms: int | None,
+    commit_t_ms: int | None,
+    pass_end_t_ms: int | None,
+    target_radius_m: float | None,
+) -> dict[str, Any]:
+    """Report whether the reference point enters the target's sphere.
+
+    ``hit`` is true when the vehicle's reference point (the position SITL
+    reports) is inside the balloon's sphere: no farther than ``target_radius_m``
+    from the target's position in the same truth sample. It ignores the
+    vehicle's own size, so this is the cautious reading. Samples come at about
+    50 a second, so a pass at 2.5 m/s is seen every 5 cm. Provisional.
+    """
+    engaged_t_ms = _finite_time(engaged_t_ms)
+    commit_t_ms = _finite_time(commit_t_ms)
+    pass_end_t_ms = _finite_time(pass_end_t_ms)
+    radius = _finite_number(target_radius_m)
+    if radius is not None and radius <= 0.0:
+        radius = None
+    try:
+        sample_list = list(samples)
+    except TypeError:
+        sample_list = []
+    valid = [
+        item
+        for sample in sample_list
+        if (item := _truth_sample(sample, target)) is not None
+    ]
+    window = (
+        [
+            item
+            for item in valid
+            if engaged_t_ms <= item.t_ms <= pass_end_t_ms
+            and item.target is not None
+        ]
+        if engaged_t_ms is not None and pass_end_t_ms is not None
+        else []
+    )
+
+    hit = None
+    hit_t_ms = None
+    if radius is not None and window:
+        hits = [
+            item
+            for item in window
+            if math.dist(item.position, item.target) <= radius
+        ]
+        hit = bool(hits)
+        if hits:
+            hit_t_ms = min(item.t_ms for item in hits)
+
+    hit_minus_commit_ms = None
+    if hit_t_ms is not None and commit_t_ms is not None:
+        difference = hit_t_ms - commit_t_ms
+        if isinstance(difference, float) and difference.is_integer():
+            hit_minus_commit_ms = int(difference)
+        else:
+            hit_minus_commit_ms = difference
+
+    hit_in_pass = None
+    if hit is not None and commit_t_ms is not None:
+        hit_in_pass = bool(
+            hit and hit_minus_commit_ms is not None and hit_minus_commit_ms >= 0
+        )
+
+    return {
+        "target": target,
+        "target_radius_m": radius,
+        "hit": hit,
+        "hit_t_ms": hit_t_ms,
+        "hit_minus_commit_ms": hit_minus_commit_ms,
+        "hit_in_pass": hit_in_pass,
+    }
+
+
+def target_radius_m(world: Any) -> float | None:
+    """Return half the target's smaller declared dimension, when available."""
+    try:
+        target = world.target
+        if not isinstance(target, str):
+            return None
+        scene_target = next(
+            (
+                obj
+                for obj in world.scene
+                if getattr(obj, "name", None) == target
+            ),
+            None,
+        )
+        if scene_target is None:
+            return None
+        width_m = _finite_number(getattr(scene_target, "width_m", None))
+        height_m = _finite_number(getattr(scene_target, "height_m", None))
+        if (
+            width_m is None
+            or height_m is None
+            or width_m <= 0.0
+            or height_m <= 0.0
+        ):
+            return None
+        return min(width_m, height_m) / 2.0
+    except Exception:  # noqa: BLE001 - missing scene data leaves the radius null
+        return None
+
+
 def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
     """Read engaged, commit and pass-end event times from mission records."""
     recording = getattr(result, "recording", None)
@@ -513,6 +649,12 @@ class FullsimLoop(ClosedLoop):
         extra.update({name: float(value) for name, value in CONE_X.params.items()})
         extra.update({name: float(value) for name, value in self.model.fc_params.items()})
         extra.update({name: float(value) for name, value in self.model.sitl_params.items()})
+        extra.update(
+            {
+                name: float(value)
+                for name, value in (self.plant_spec.sitl_params or {}).items()
+            }
+        )
         extra["SIM_RATE_HZ"] = float(self.plant_spec.physics_hz)
         return extra
 
@@ -540,6 +682,7 @@ class FullsimLoop(ClosedLoop):
         self._write_plant()
         self._write_pass(result)
         self._write_detect()
+        self._write_hit(result)
         return result
 
     def _run_reference(self, sim: Simulator) -> RunResult:
@@ -594,6 +737,11 @@ class FullsimLoop(ClosedLoop):
             )
             if self.detector_model_sha256 is not None:
                 doc["detector_model_sha256"] = self.detector_model_sha256
+        if self.plant_spec.sitl_params:
+            doc["sitl_params"] = {
+                name: float(value)
+                for name, value in self.plant_spec.sitl_params.items()
+            }
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
 
@@ -627,6 +775,28 @@ class FullsimLoop(ClosedLoop):
         except Exception:  # noqa: BLE001 - reporting must not raise after a run
             return
 
+    def _write_hit(self, result: Any) -> None:
+        """Write the hit report without changing the run result."""
+        try:
+            engaged_t_ms, commit_t_ms, pass_end_t_ms = _mission_times(result)
+            target = self.world.target if isinstance(self.world.target, str) else None
+            radius = target_radius_m(self.world)
+            try:
+                doc = hit_report(
+                    self.truth_samples,
+                    target,
+                    engaged_t_ms,
+                    commit_t_ms,
+                    pass_end_t_ms,
+                    radius,
+                )
+            except Exception:  # noqa: BLE001 - retain a valid null report
+                doc = hit_report((), target, None, None, None, radius)
+            text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
+            (self.spec.out_dir / "hit.json").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001 - reporting must not raise after a run
+            return
+
 
 def run_fullsim(spec: RunSpec, plant: PlantSpec) -> RunResult:
     """Run one closed-loop scenario seed on fullsim physics."""
@@ -639,6 +809,7 @@ __all__ = [
     "PlantSpec",
     "Variation",
     "apply_variation",
+    "hit_report",
     "pass_report",
     "plant_wind",
     "run_fullsim",

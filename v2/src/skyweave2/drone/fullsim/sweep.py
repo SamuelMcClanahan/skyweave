@@ -25,6 +25,7 @@ import numpy as np
 import yaml
 
 from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
+from skyweave2.drone.fullsim.model import known_sim_params
 from skyweave2.drone.harness.batch import plan_seeds, versions
 from skyweave2.drone.harness.camera_sim import (
     BENCH_TIMING_20261221,
@@ -223,6 +224,11 @@ class Case:
         camera_latency_jitter_max_ms = self.values.get(
             "camera_latency_jitter_max_ms"
         )
+        sitl_params = {
+            name[len("sitl:") :]: float(value)
+            for name, value in self.values.items()
+            if name.startswith("sitl:") and value is not None
+        }
         return PlantSpec(
             vehicle=self.vehicle,
             variation=Variation(
@@ -251,6 +257,7 @@ class Case:
                 if wind_from_rel_deg is None
                 else float(wind_from_rel_deg)
             ),
+            sitl_params=sitl_params or None,
         )
 
     def to_obj(self) -> dict[str, Any]:
@@ -285,6 +292,8 @@ class RunRow:
     closest_run_m: float | None = None
     closest_minus_commit_ms: int | float | None = None
     has_pass_report: bool = False
+    hit: bool | None = None
+    hit_in_pass: bool | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -389,10 +398,23 @@ def _grid_spec(raw: Any, axis_names: set[str]) -> GridSpec:
 
     parsed: list[tuple[str, tuple[float, ...]]] = []
     for name, raw_list in raw_values.items():
-        if not isinstance(name, str) or name not in GRID_AXES:
+        is_sitl = isinstance(name, str) and name.startswith("sitl:")
+        if not isinstance(name, str) or (name not in GRID_AXES and not is_sitl):
             raise ValueError(
-                f"unknown grid axis name {name!r}; allowed: {', '.join(GRID_AXES)}"
+                f"unknown grid axis name {name!r}; allowed: "
+                f"{', '.join(GRID_AXES)}, sitl:<known SIM_*>"
             )
+        if is_sitl:
+            param = name[len("sitl:") :]
+            if param == "SIM_RATE_HZ":
+                raise ValueError(
+                    "grid axis 'sitl:SIM_RATE_HZ' belongs to the bridge (physics_hz)"
+                )
+            if param not in known_sim_params():
+                raise ValueError(
+                    f"grid axis {name!r}: {param!r} is not a SIM_* parameter "
+                    "of ArduCopter 4.7.0"
+                )
         if name in axis_names:
             raise ValueError(f"grid axis {name!r} may not also appear in axes")
         if not isinstance(raw_list, list) or not raw_list:
@@ -766,7 +788,11 @@ def _pass_number(value: Any) -> int | float | None:
     return value
 
 
-def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
+def _pass_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _pass_values(out_dir: Any) -> dict[str, bool | int | float | None]:
     path = Path(out_dir) / "pass.json" if isinstance(out_dir, (str, Path)) else None
     if path is None:
         return {}
@@ -786,10 +812,28 @@ def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
     }
 
 
+def _hit_values(out_dir: Any) -> dict[str, bool | None]:
+    path = Path(out_dir) / "hit.json" if isinstance(out_dir, (str, Path)) else None
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(doc, Mapping):
+        return {}
+    return {
+        "hit": _pass_bool(doc.get("hit")),
+        "hit_in_pass": _pass_bool(doc.get("hit_in_pass")),
+    }
+
+
 def _row_from_result(task: _Task, result: Any) -> RunRow:
     card = result.scorecard
     task_spec = getattr(task, "spec", None)
-    pass_values = _pass_values(getattr(task_spec, "out_dir", None))
+    out_dir = getattr(task_spec, "out_dir", None)
+    pass_values = _pass_values(out_dir)
+    hit_values = _hit_values(out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -808,6 +852,8 @@ def _row_from_result(task: _Task, result: Any) -> RunRow:
         closest_run_m=pass_values.get("closest_run_m"),
         closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
         has_pass_report=True,
+        hit=hit_values.get("hit"),
+        hit_in_pass=hit_values.get("hit_in_pass"),
     )
 
 
@@ -829,6 +875,7 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         _write_error(task.spec.out_dir, exc)
     reason = f"error: {_error_text(exc)}"
     pass_values = _pass_values(task.spec.out_dir)
+    hit_values = _hit_values(task.spec.out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -847,6 +894,8 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         closest_run_m=pass_values.get("closest_run_m"),
         closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
         has_pass_report=True,
+        hit=hit_values.get("hit"),
+        hit_in_pass=hit_values.get("hit_in_pass"),
     )
 
 
@@ -1011,6 +1060,11 @@ def _stats(
                     if row.closest_minus_commit_ms is not None
                     and row.closest_minus_commit_ms < 0
                 ),
+                "hits": sum(1 for row in rows if row.hit is True),
+                "hits_in_pass": sum(
+                    1 for row in rows if row.hit_in_pass is True
+                ),
+                "hit_unknown": sum(1 for row in rows if row.hit is None),
             }
         )
     return stats
@@ -1029,7 +1083,9 @@ def summarize_rows(
     a recorded closest approach, and ``closest_max_m`` is the largest recorded
     closest approach when one exists. ``closest_run_max_m`` is the largest
     whole-pass closest range, and ``closest_before_commit`` counts negative
-    closest-to-commit times.
+    closest-to-commit times. ``hits`` counts true hit judgements,
+    ``hits_in_pass`` counts hits at or after the commit, and ``hit_unknown``
+    counts runs whose hit report has no true/false judgement.
     """
     ordered = _ordered_rows(plan, rows)
     with_pass = _include_pass_columns(ordered, include_pass_metrics)
