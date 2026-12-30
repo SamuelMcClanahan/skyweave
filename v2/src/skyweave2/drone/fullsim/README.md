@@ -782,7 +782,10 @@ once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
   at 70 % for 3 s the pass still hits and the FC says nothing on the pilot
   link; a barometer 3 m high for 5 s moves the pass to 0.8 m from the centre
   in 2 of 3 flights. With the "poor" sensor set no flight began (cause not
-  examined). With bad frames (P6) 1 of 5 flights never commits.
+  examined). With bad frames (P6) 1 of 5 flights never commits:
+  bursts of dropped frames that outlast the coast limit kill the track, each
+  loss costs a new search and a new approve, and that flight lost it six
+  times before its budget ran out.
 - **XF-40** The process rehearsal ([X17]) is not built: the companion and
   `percepd`'s pipeline fly in one process on the simulator's clock. The real
   `companiond` process, its UDP ports, its command path, the board's clock,
