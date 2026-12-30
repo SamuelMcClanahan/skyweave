@@ -192,6 +192,7 @@ def _percepd_check(args: argparse.Namespace, model: VehicleModel) -> int:
             world = build_world(
                 app, model, spec, physics_hz=args.physics_hz, balloon=balloon,
                 wind=_wind(args), seed=args.seed,
+                assets=None if args.assets is None else Path(args.assets),
             )  # fmt: skip
         steps = round(args.seconds * world.sim.physics_hz)
         expected = steps // world.frame_every
@@ -349,7 +350,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
     p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")
     p.add_argument("--assets", default=None, metavar="DIR",
-                   help="isaac-smoke: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
+                   help="isaac: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
     p.add_argument("--seconds", type=float, default=2.0, help="camera checks: simulated time")
     p.add_argument("--pwm", type=int, default=1000, help="isaac-smoke: all motors")
     p.add_argument("--vehicle", default="cone_x", help="packaged vehicle name or a YAML path")
