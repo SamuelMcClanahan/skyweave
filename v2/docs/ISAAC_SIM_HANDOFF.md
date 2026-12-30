@@ -83,10 +83,16 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
     (SIM-F60). On field/overcast, the red detector reported 701 unmatched boxes
     and YOLOX reported none. In forest/overcast YOLOX missed all 292 fully visible
     frames. That flight landed and replayed but failed its scorecard (SIM-F62).
-    These counts use fully simulated imagery.
+    YOLOX also failed in the dim warehouse and passed the low-sun field.
+    The low-sun forest run with YOLOX was skipped at the rental cutoff
+    (SIM-F63). All nine completed flights, including a diagnostic repeat,
+    landed and replayed. Seven scorecards passed. These are probe results.
 11. [X17] The process rehearsal and [X18] exercise different parts of the stack.
     Neither run establishes the timing of the deployed board and camera together.
     The readiness verdict in SIM-F57 remains false.
+12. The Linux fast tier exposed a legacy case digest difference also present
+    on the merged baseline (SIM-F64, XF-45). Preserve the existing fixture
+    while investigating how the two platforms generate the seeded cases.
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |

@@ -832,3 +832,11 @@ The up-looking pass of E2b remains outside the approved scope.
   The flight returned and landed without a commit. Landing and replay made
   the default loop command exit successfully, but two mission checks failed.
   Treat an unscored pass as unknown. None of these scenes is held out.
+- **XF-44** YOLOX passed both rendered field scenes but failed forest/overcast
+  and warehouse/indoor_dim (SIM-F62, SIM-F63). The warehouse flight missed
+  most fully visible frames despite only three unmatched boxes. A low count
+  of unmatched boxes alone cannot establish coverage. The low-sun forest
+  case with YOLOX was skipped. No acceptance conclusion follows.
+- **XF-45** The first sweep's legacy case digest differs between the Mac and
+  one Linux x86-64 host (SIM-F64). The same seed and plan ID gave small
+  differences in ten floating-point values. The source remains open.
