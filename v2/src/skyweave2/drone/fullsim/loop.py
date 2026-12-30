@@ -5,7 +5,8 @@ The flight software, synthetic camera, script and scoring stay in
 ``ReferencePlant`` or a bridge started by ``fullsim serve``.
 
 Wind goes to the fullsim force model. ``plant.json`` records the vehicle,
-variation, FC settings and any local bridge counters.
+variation, FC settings and any local bridge counters. ``pass.json`` records
+the true approach around the committed pass.
 """
 
 from __future__ import annotations
@@ -13,7 +14,10 @@ from __future__ import annotations
 import json
 import math
 import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -31,7 +35,10 @@ from skyweave2.drone.harness.camera_sim import with_bench_timing
 from skyweave2.drone.harness.environment import CONE_X
 from skyweave2.drone.harness.environment import Wind as HarnessWind
 from skyweave2.drone.harness.scenarios import FLTMODE_PARAMS, Script, World
+from skyweave2.drone.harness.scorecard import TruthSample
 from skyweave2.drone.harness.sitl_loop import ClosedLoop, RunResult, RunSpec
+from skyweave2.drone.packets import MissionStatePacket
+from skyweave2.drone.recording import Stream, read_records
 from skyweave2.drone.sitl import SitlInstance
 
 PLANT_NAME = "fullsim-reference"
@@ -139,6 +146,214 @@ def plant_wind(world_wind: HarnessWind | None, seed: int) -> Wind | None:
     )
 
 
+def _finite_number(value: Any) -> float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return float(value)
+
+
+def _finite_time(value: Any) -> int | float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return value
+
+
+def _vector(value: Any) -> tuple[float, float, float] | None:
+    try:
+        values = tuple(value)
+    except TypeError:
+        return None
+    if len(values) != 3:
+        return None
+    numbers: list[float] = []
+    for item in values:
+        number = _finite_number(item)
+        if number is None:
+            return None
+        numbers.append(number)
+    return numbers[0], numbers[1], numbers[2]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PassSample:
+    t_ms: int | float
+    position: tuple[float, float, float]
+    target: tuple[float, float, float] | None
+    velocity: tuple[float, float, float] | None
+
+
+def _truth_sample(sample: Any, target: str | None) -> _PassSample | None:
+    """Return one sample's usable values, or ``None`` when it is malformed."""
+    try:
+        t_ms = _finite_time(sample.t_ms)
+        pose = _vector(sample.pose.pos_ned)
+        objects = sample.objects
+        target_pos = _vector(objects[target]) if isinstance(objects, Mapping) else None
+        velocity = _vector(sample.vel_ned)
+    except (AttributeError, KeyError, TypeError):
+        return None
+    if t_ms is None or pose is None:
+        return None
+    return _PassSample(
+        t_ms=t_ms,
+        position=pose,
+        target=target_pos,
+        velocity=velocity,
+    )
+
+
+def _nearest_sample(
+    samples: Sequence[_PassSample],
+    t_ms: float | None,
+) -> _PassSample | None:
+    if t_ms is None or not samples:
+        return None
+    return min(samples, key=lambda sample: abs(sample.t_ms - t_ms))
+
+
+def pass_report(
+    samples: Sequence[TruthSample],
+    target: str | None,
+    engaged_t_ms: int | None,
+    commit_t_ms: int | None,
+    pass_end_t_ms: int | None,
+) -> dict[str, Any]:
+    """Describe the true approach to the target around one committed pass."""
+    engaged_t_ms = _finite_time(engaged_t_ms)
+    commit_t_ms = _finite_time(commit_t_ms)
+    pass_end_t_ms = _finite_time(pass_end_t_ms)
+    try:
+        sample_list = list(samples)
+    except TypeError:
+        sample_list = []
+    valid: list[_PassSample] = []
+    for sample in sample_list:
+        item = _truth_sample(sample, target)
+        if item is not None:
+            valid.append(item)
+
+    engage = _nearest_sample(valid, engaged_t_ms)
+    commit = _nearest_sample(valid, commit_t_ms)
+    used_samples: set[int] = set()
+
+    range_at_commit_m = None
+    speed_at_commit_mps = None
+    if commit is not None:
+        if commit.target is not None:
+            delta = tuple(
+                commit.position[axis] - commit.target[axis] for axis in range(3)
+            )
+            range_at_commit_m = math.sqrt(sum(value * value for value in delta))
+            used_samples.add(id(commit))
+        if commit.velocity is not None:
+            speed_at_commit_mps = math.sqrt(
+                sum(value * value for value in commit.velocity)
+            )
+            used_samples.add(id(commit))
+
+    along_at_commit_m = None
+    if engage is not None and commit is not None:
+        if engage.target is not None and commit.target is not None:
+            toward_target_ne = (
+                engage.target[0] - engage.position[0],
+                engage.target[1] - engage.position[1],
+            )
+            length = math.hypot(*toward_target_ne)
+            if length > 0.0:
+                separation_ne = (
+                    commit.target[0] - commit.position[0],
+                    commit.target[1] - commit.position[1],
+                )
+                along_at_commit_m = (
+                    separation_ne[0] * toward_target_ne[0]
+                    + separation_ne[1] * toward_target_ne[1]
+                ) / length
+                used_samples.update((id(engage), id(commit)))
+
+    closest_run_m = None
+    closest_run_t_ms = None
+    if engaged_t_ms is not None and pass_end_t_ms is not None:
+        window = [
+            item
+            for item in valid
+            if engaged_t_ms <= item.t_ms <= pass_end_t_ms
+            and item.target is not None
+        ]
+        if window:
+            used_samples.update(id(item) for item in window)
+            closest = min(
+                window,
+                key=lambda item: sum(
+                    (item.position[axis] - item.target[axis]) ** 2
+                    for axis in range(3)
+                ),
+            )
+            if closest.target is not None:
+                closest_run_m = math.sqrt(
+                    sum(
+                        (closest.position[axis] - closest.target[axis]) ** 2
+                        for axis in range(3)
+                    )
+                )
+                closest_run_t_ms = closest.t_ms
+
+    closest_minus_commit_ms = None
+    if closest_run_t_ms is not None and commit_t_ms is not None:
+        difference = closest_run_t_ms - commit_t_ms
+        if isinstance(difference, float) and difference.is_integer():
+            closest_minus_commit_ms = int(difference)
+        else:
+            closest_minus_commit_ms = difference
+
+    return {
+        "target": target,
+        "engaged_t_ms": engaged_t_ms,
+        "commit_t_ms": commit_t_ms,
+        "pass_end_t_ms": pass_end_t_ms,
+        "range_at_commit_m": range_at_commit_m,
+        "along_at_commit_m": along_at_commit_m,
+        "speed_at_commit_mps": speed_at_commit_mps,
+        "closest_run_m": closest_run_m,
+        "closest_run_t_ms": closest_run_t_ms,
+        "closest_minus_commit_ms": closest_minus_commit_ms,
+        "samples": len(used_samples),
+    }
+
+
+def _mission_times(result: Any) -> tuple[int | None, int | None, int | None]:
+    """Read engaged, commit and pass-end event times from mission records."""
+    recording = getattr(result, "recording", None)
+    if not isinstance(recording, (str, Path)):
+        return None, None, None
+    engaged_t_ms = None
+    commit_t_ms = None
+    pass_end_t_ms = None
+    try:
+        for record in read_records(recording):
+            if record.stream is not Stream.MISSION_STATE:
+                continue
+            if not isinstance(record.packet, MissionStatePacket):
+                continue
+            for event in record.packet.events:
+                if engaged_t_ms is None and event.name.startswith("engaged:"):
+                    engaged_t_ms = int(event.t)
+                if commit_t_ms is None and event.name.startswith("commit:"):
+                    commit_t_ms = int(event.t)
+                if pass_end_t_ms is None and event.name.startswith("transition:TOUCH->"):
+                    pass_end_t_ms = int(event.t)
+    except Exception:  # noqa: BLE001 - keep any event times already read
+        pass
+    return engaged_t_ms, commit_t_ms, pass_end_t_ms
+
+
 class FullsimLoop(ClosedLoop):
     """The [S0] closed loop with a local or external fullsim bridge.
 
@@ -236,6 +451,7 @@ class FullsimLoop(ClosedLoop):
         """Fly through the harness and record the plant settings."""
         result = super().run() if self.sim is None else self._run_reference(self.sim)
         self._write_plant()
+        self._write_pass(result)
         return result
 
     def _run_reference(self, sim: Simulator) -> RunResult:
@@ -284,6 +500,26 @@ class FullsimLoop(ClosedLoop):
         text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
         (self.spec.out_dir / "plant.json").write_text(text, encoding="utf-8")
 
+    def _write_pass(self, result: Any) -> None:
+        """Write the approach report without changing the run result."""
+        try:
+            engaged_t_ms, commit_t_ms, pass_end_t_ms = _mission_times(result)
+            target = self.world.target if isinstance(self.world.target, str) else None
+            try:
+                doc = pass_report(
+                    self.truth_samples,
+                    target,
+                    engaged_t_ms,
+                    commit_t_ms,
+                    pass_end_t_ms,
+                )
+            except Exception:  # noqa: BLE001 - retain a valid null report
+                doc = pass_report((), target, None, None, None)
+            text = json.dumps(doc, sort_keys=True, allow_nan=False) + "\n"
+            (self.spec.out_dir / "pass.json").write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001 - reporting must not raise after a run
+            return
+
 
 def run_fullsim(spec: RunSpec, plant: PlantSpec) -> RunResult:
     """Run one closed-loop scenario seed on fullsim physics."""
@@ -296,6 +532,7 @@ __all__ = [
     "PlantSpec",
     "Variation",
     "apply_variation",
+    "pass_report",
     "plant_wind",
     "run_fullsim",
 ]

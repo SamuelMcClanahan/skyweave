@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import itertools
+import json
 import math
 import multiprocessing
 import subprocess
@@ -84,6 +85,12 @@ CSV_TAIL_COLUMNS = (
     "miss_m",
     "closest_approach_m",
     "error",
+)
+PASS_CSV_COLUMNS = (
+    "range_at_commit_m",
+    "along_at_commit_m",
+    "closest_run_m",
+    "closest_minus_commit_ms",
 )
 
 _WORKER_INSTANCE: int | None = None
@@ -273,6 +280,11 @@ class RunRow:
     miss_m: float | None = None
     closest_approach_m: float | None = None
     error: str | None = None
+    range_at_commit_m: float | None = None
+    along_at_commit_m: float | None = None
+    closest_run_m: float | None = None
+    closest_minus_commit_ms: int | float | None = None
+    has_pass_report: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -744,8 +756,40 @@ def _closest_approach_m(card: Mapping[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def _pass_number(value: Any) -> int | float | None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        return None
+    return value
+
+
+def _pass_values(out_dir: Any) -> dict[str, int | float | None]:
+    path = Path(out_dir) / "pass.json" if isinstance(out_dir, (str, Path)) else None
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    if not isinstance(doc, Mapping):
+        return {}
+    return {
+        "range_at_commit_m": _pass_number(doc.get("range_at_commit_m")),
+        "along_at_commit_m": _pass_number(doc.get("along_at_commit_m")),
+        "closest_run_m": _pass_number(doc.get("closest_run_m")),
+        "closest_minus_commit_ms": _pass_number(
+            doc.get("closest_minus_commit_ms")
+        ),
+    }
+
+
 def _row_from_result(task: _Task, result: Any) -> RunRow:
     card = result.scorecard
+    task_spec = getattr(task, "spec", None)
+    pass_values = _pass_values(getattr(task_spec, "out_dir", None))
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -759,6 +803,11 @@ def _row_from_result(task: _Task, result: Any) -> RunRow:
         miss_m=_miss_m(card),
         closest_approach_m=_closest_approach_m(card),
         error=None,
+        range_at_commit_m=pass_values.get("range_at_commit_m"),
+        along_at_commit_m=pass_values.get("along_at_commit_m"),
+        closest_run_m=pass_values.get("closest_run_m"),
+        closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
+        has_pass_report=True,
     )
 
 
@@ -779,6 +828,7 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
     if write_error:
         _write_error(task.spec.out_dir, exc)
     reason = f"error: {_error_text(exc)}"
+    pass_values = _pass_values(task.spec.out_dir)
     return RunRow(
         case=task.case.name,
         scenario=task.scenario,
@@ -792,6 +842,11 @@ def _failed_row(task: _Task, exc: BaseException, *, write_error: bool = True) ->
         miss_m=None,
         closest_approach_m=None,
         error=_error_text(exc),
+        range_at_commit_m=pass_values.get("range_at_commit_m"),
+        along_at_commit_m=pass_values.get("along_at_commit_m"),
+        closest_run_m=pass_values.get("closest_run_m"),
+        closest_minus_commit_ms=pass_values.get("closest_minus_commit_ms"),
+        has_pass_report=True,
     )
 
 
@@ -847,10 +902,27 @@ def _csv_value(value: Any) -> Any:
     return value
 
 
+def _include_pass_columns(
+    rows: Sequence[RunRow], requested: bool | None
+) -> bool:
+    if requested is not None:
+        return requested
+    return any(
+        row.has_pass_report
+        or row.range_at_commit_m is not None
+        or row.along_at_commit_m is not None
+        or row.closest_run_m is not None
+        or row.closest_minus_commit_ms is not None
+        for row in rows
+    )
+
+
 def write_results_csv(
     path: str | Path,
     plan: SweepPlan,
     rows: Sequence[RunRow],
+    *,
+    include_pass_columns: bool | None = None,
 ) -> None:
     """Write one deterministically ordered row per run."""
     target = Path(path)
@@ -862,7 +934,9 @@ def write_results_csv(
         else [name for name, _ in plan.grid.values if name not in axis_names]
     )
     value_names = [*axis_names, *grid_names]
-    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS)
+    with_pass = _include_pass_columns(rows, include_pass_columns)
+    pass_columns = PASS_CSV_COLUMNS if with_pass else ()
+    columns = (*CSV_COLUMNS, *value_names, *CSV_TAIL_COLUMNS, *pass_columns)
     with target.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
@@ -880,12 +954,25 @@ def write_results_csv(
                 "closest_approach_m": _csv_value(row.closest_approach_m),
                 "error": _csv_value(row.error),
             }
+            if with_pass:
+                record.update(
+                    {
+                        "range_at_commit_m": _csv_value(row.range_at_commit_m),
+                        "along_at_commit_m": _csv_value(row.along_at_commit_m),
+                        "closest_run_m": _csv_value(row.closest_run_m),
+                        "closest_minus_commit_ms": _csv_value(
+                            row.closest_minus_commit_ms
+                        ),
+                    }
+                )
             for name in value_names:
                 record[name] = _csv_value(row.values.get(name))
             writer.writerow(record)
 
 
-def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
+def _stats(
+    rows: Sequence[RunRow], *, include_pass_metrics: bool
+) -> dict[str, int | float | None]:
     """Summarize a row group.
 
     ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
@@ -897,7 +984,10 @@ def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
         for row in rows
         if row.closest_approach_m is not None
     ]
-    return {
+    closest_run = [
+        row.closest_run_m for row in rows if row.closest_run_m is not None
+    ]
+    stats: dict[str, int | float | None] = {
         "runs": len(rows),
         "passed": sum(1 for row in rows if row.passed),
         "landed": sum(1 for row in rows if row.end_reason == END_LANDED),
@@ -911,17 +1001,38 @@ def _stats(rows: Sequence[RunRow]) -> dict[str, int | float | None]:
         ),
         "closest_max_m": max(closest) if closest else None,
     }
+    if include_pass_metrics:
+        stats.update(
+            {
+                "closest_run_max_m": max(closest_run) if closest_run else None,
+                "closest_before_commit": sum(
+                    1
+                    for row in rows
+                    if row.closest_minus_commit_ms is not None
+                    and row.closest_minus_commit_ms < 0
+                ),
+            }
+        )
+    return stats
 
 
-def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
+def summarize_rows(
+    plan: SweepPlan,
+    rows: Sequence[RunRow],
+    *,
+    include_pass_metrics: bool | None = None,
+) -> dict[str, Any]:
     """Summarize rows per case and scenario, then overall.
 
     ``miss_p95_m`` and ``miss_max_m`` cover only rows that have a miss number;
     ``no_miss`` counts the rest. ``no_crossing`` counts rows with no miss and
     a recorded closest approach, and ``closest_max_m`` is the largest recorded
-    closest approach when one exists.
+    closest approach when one exists. ``closest_run_max_m`` is the largest
+    whole-pass closest range, and ``closest_before_commit`` counts negative
+    closest-to-commit times.
     """
     ordered = _ordered_rows(plan, rows)
+    with_pass = _include_pass_columns(ordered, include_pass_metrics)
     by_case: dict[str, dict[str, dict[str, int | float | None]]] = {}
     for case_name in _case_names(plan):
         by_case[case_name] = {}
@@ -931,17 +1042,26 @@ def summarize_rows(plan: SweepPlan, rows: Sequence[RunRow]) -> dict[str, Any]:
                 for row in ordered
                 if row.case == case_name and row.scenario == scenario
             ]
-            by_case[case_name][scenario] = _stats(group)
-    return {"cases": by_case, "overall": _stats(ordered)}
+            by_case[case_name][scenario] = _stats(
+                group, include_pass_metrics=with_pass
+            )
+    return {
+        "cases": by_case,
+        "overall": _stats(ordered, include_pass_metrics=with_pass),
+    }
 
 
 def write_summary(
     path: str | Path,
     plan: SweepPlan,
     rows: Sequence[RunRow],
+    *,
+    include_pass_metrics: bool | None = None,
 ) -> dict[str, Any]:
     """Write and return the deterministic summary object."""
-    summary = summarize_rows(plan, rows)
+    summary = summarize_rows(
+        plan, rows, include_pass_metrics=include_pass_metrics
+    )
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(canonical_json(summary) + b"\n")
@@ -1044,8 +1164,18 @@ def run_sweep(
         rows = []
 
     ordered = _ordered_rows(plan, rows)
-    write_results_csv(out_dir / "results.csv", plan, ordered)
-    return write_summary(out_dir / "summary.json", plan, ordered)
+    write_results_csv(
+        out_dir / "results.csv",
+        plan,
+        ordered,
+        include_pass_columns=True,
+    )
+    return write_summary(
+        out_dir / "summary.json",
+        plan,
+        ordered,
+        include_pass_metrics=True,
+    )
 
 
 __all__ = [
