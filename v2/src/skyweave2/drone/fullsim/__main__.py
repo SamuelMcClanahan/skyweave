@@ -331,6 +331,8 @@ def _loop(args: argparse.Namespace) -> int:
         "plant": plant,
     }
     print(json.dumps(report, indent=1, sort_keys=True))
+    if args.strict and not report["passed"]:
+        return 1
     return 0 if result.end_reason == END_LANDED and result.replay_ok else 1
 
 
@@ -550,7 +552,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--strict",
         action="store_true",
-        help="readiness: exit 1 when ready_in_sim is false",
+        help=(
+            "loop: also require a passing scorecard for exit 0 (not a contact check); "
+            "readiness: exit 1 when ready_in_sim is false"
+        ),
     )
     p.add_argument("--assets", default=None, metavar="DIR",
                    help="isaac: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip

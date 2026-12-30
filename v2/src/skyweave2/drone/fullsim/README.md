@@ -199,7 +199,7 @@ like the rest:
   its centre error says how well the picture agrees with the camera model.
   False boxes (clutter) are not shown on this route. `plant.json` holds the
   service's `hello` reply; the wall-clock scale is 40 unless given. The
-  `isaac` maker has not run yet (XF-41).
+  `isaac` maker ran on an L40S (SIM-F60, SIM-F62, XF-41).
 
 Vehicle files: `cone_x` is the first one, with placeholder motors; it is the
 one that flew on the reference plant. `cone_x_tmotor` has T-Motor's table,
@@ -545,10 +545,10 @@ boxes are off (clause [X13]). All 13 scenes passed on 2026-12-29 (SIM-F52);
 `docker/isaac/run.sh` with the same arguments runs it from the host, and
 `--assets /work/assets` gives the forest its tree models.
 
-### 5. Rendered pictures in the loop ([X18]), not flown yet
+### 5. Rendered pictures in the loop ([X18])
 
-Built on 2026-12-29 (SIM-D23) and flown only with the painted maker, without
-a GPU (SIM-F56). On the GPU machine, in this order:
+Built on 2026-12-29 (SIM-D23). Both the painted maker (SIM-F56) and the
+Isaac maker (SIM-F60, SIM-F62) have flown. On the GPU machine, in this order:
 
 ```bash
 cd v2
@@ -561,8 +561,10 @@ docker/isaac/loop.sh cone_x_tmotor ~/x18-isaac --pictures rendered --scene field
 
 Then read `plant.json` (`"pictures": "rendered"`, `picture_service.kind` is
 `isaac`), the scorecard, `hit.json` and `detect.json` of the run together. A
-frame costs two renders, so a flight takes tens of minutes. XF-41 lists what
-this first run has to settle.
+frame costs two renders, so a flight takes tens of minutes. The default exit
+status checks landing and replay. A zero exit can accompany a failed scorecard
+(XF-43). Add `--strict` to require a passing scorecard as well. Read the
+contact result separately, including when it is null.
 
 ### 6. Not built yet
 
@@ -793,10 +795,10 @@ once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
   `companiond` process, its UDP ports, its command path, the board's clock,
   real-time pace, start-up and shut-down are not flown closed loop. The
   companion's command line also cannot set the camera model or the mount.
-- **XF-41** The `isaac` picture maker of [X18] has not run. Unverified in
-  `isaac_world.py`: the free camera's lens attributes and pose writes, the
-  ellipsoid prims (mesh, material, visibility, translate and scale), the two
-  renders and the RGB read. Open: the first capture after the timeline starts,
+- **XF-41** The `isaac` picture maker of [X18] delivered rendered images on the
+  L40S with both detectors (SIM-F60, SIM-F62). The field/overcast results
+  demonstrate the full image path for one scene. Still open are the first
+  capture after the timeline starts,
   whether the second render shows the new pose and visibility, and whether RTX
   takes a changed lens when a client connects again. A render call that never
   returns blocks the bridge. The picture shows the scene and the ellipsoids
@@ -807,3 +809,8 @@ once, SIM-F58), the process rehearsal ([X17]), and the up-looking pass of E2b
   (`wall_scale`, Provisional). In the emulated container on the Mac the sensor
   step alone takes 86 ms a frame. The readiness plan runs its suites without
   the sensor step, except `hit-calm`.
+- **XF-43** In forest/overcast, YOLOX reported 5211 unmatched boxes and
+  matched the balloon in none of the 292 fully visible frames (SIM-F62).
+  The flight returned and landed without a commit. Landing and replay made
+  the default loop command exit successfully, but two mission checks failed.
+  Treat an unscored pass as unknown. None of these scenes is held out.
