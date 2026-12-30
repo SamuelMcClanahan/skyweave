@@ -41,9 +41,9 @@ and the errors in it), and flown on Samuel's Mac in the SITL container
 | `hit.json` | Did the vehicle's reference point enter the balloon's sphere, and was that after the commit | SIM-F56, XF-38 |
 | `--sitl-param`, `sitl:` grid names, `loop --fault` ([X15]) | ArduPilot's own sensor errors at launch, and faults that start in flight | SIM-F56, XF-39 |
 | `readiness` ([X16]) and `configs/fullsim_readiness_e1_touch.yaml` | 23 suites, 73 flights, 40 minutes on the Mac. `ready_in_sim` is false: 10 of 12 judged suites pass; bad frames lose 1 of 5 and the decoys fail with the stand-in detector | SIM-F57 |
-| `serve --pictures`, `loop --external --pictures rendered` ([X18]) | The picture service. Flown with its painted maker; the Isaac maker has not run | SIM-F56, XF-41 |
+| `serve --pictures`, `loop --external --pictures rendered` ([X18]) | The picture service ran with both makers. The Isaac results below use the in-process companion core | SIM-F56, SIM-F60, XF-41 |
 | `loop --pictures painted --detector onnx` | percepd's ONNX detector (YOLOX-Tiny) in the loop, one flight: a hit at 0.09 m, the balloon found in 98 % of the frames | SIM-F58 |
-| The process rehearsal ([X17]) | Not built yet: the implementing model declined the brief, and Samuel said the planner may build it | SIM-F56 (7), XF-40 |
+| The process rehearsal ([X17]) | Built in `0d2ff20`. Runs the real companion process on the host clock with a separate camera process and painted pictures | SIM-F56 (7), XF-40 |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
@@ -58,9 +58,8 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    (`loop.py`, `sweep.py`, clause [X12], SIM-F48). They use the harness's camera boxes
    on the reference plant.
 4. Built and flown 2026-12-29: the loop in PhysX and pictures into `percepd` (the
-   table above; "GPU day" step 4 in the README). Not built: the detector in the loop
-   (the loop still flies on the harness's camera boxes), and the up-looking pass of
-   E2b (not sanctioned yet).
+   table above; "GPU day" step 4 in the README). The detector now runs in the loop on painted and rendered pictures.
+   The up-looking pass of E2b is still outside the approved scope.
 5. From the first sweep: the camera timing measured on the Cubie's CPU never gets a
    lock (XF-23), and a 5 m/s wind loses it on one seed (XF-24). Samuel has not yet
    confirmed the sweep's ranges (`v2/configs/fullsim_sweep_first.yaml`).
@@ -73,17 +72,21 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    old picture's range as if it were of now. Whether guidance should correct for the
    vehicle's own motion since the capture is Samuel's decision. Nothing is built for it.
 8. Open after the flights of 2026-12-29: why latency jitter loses the lock (XF-33);
-   the wind from ahead with a camera fixed to the body (XF-34); a real detector in
-   place of the red stand-in; and the loop on the pictures.
+   the wind from ahead with a camera fixed to the body (XF-34).
 
 9. From the readiness run (SIM-F57): the two failing suites (one bad-frames flight
    that never commits, read in SIM-F57 (3); the decoys with the stand-in detector,
    XF-36) and the barometer step that moves the pass by 0.8 m (XF-39, no cause
    yet). The poor sensor set is answered: the FC refused it on the ground, and with
    the values written in the air 3 of 3 flights hit (SIM-F59).
-10. On the rented machine, with Samuel's yes: the `isaac` picture maker of [X18]
-    ("GPU day" step 5 in the README), then the ONNX detector on rendered pictures.
-11. The process rehearsal [X17]: the planner builds it (Samuel, 2026-12-29).
+10. [X18] On the rented machine, both detectors ran on Isaac renders in PhysX
+    (SIM-F60). On field/overcast, the red detector reported 701 unmatched boxes
+    and YOLOX reported none. In forest/overcast YOLOX missed all 292 fully visible
+    frames. That flight landed and replayed but failed its scorecard (SIM-F62).
+    These counts use fully simulated imagery.
+11. [X17] The process rehearsal and [X18] exercise different parts of the stack.
+    Neither run establishes the timing of the deployed board and camera together.
+    The readiness verdict in SIM-F57 remains false.
 
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
