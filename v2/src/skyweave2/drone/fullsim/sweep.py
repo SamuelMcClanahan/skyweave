@@ -997,14 +997,18 @@ def _run_tasks(
     jobs: int,
     instance_base: int,
     runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+    in_process: bool = False,
 ) -> list[RunRow]:
-    """Run sweep tasks in the shared worker pool and retain failure rows."""
+    """Run sweep tasks in the shared pool, or sequentially if requested."""
     if not tasks:
         return []
     rows: list[RunRow] = []
+    fallback = instance_base + jobs + 10
+    if in_process:
+        return [_run_task(task, fallback, runner) for task in tasks]
+
     ctx = multiprocessing.get_context("spawn")
     counter = ctx.Value("i", 0)
-    fallback = instance_base + jobs + 10
     with ProcessPoolExecutor(
         max_workers=jobs,
         mp_context=ctx,

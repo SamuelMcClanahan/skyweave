@@ -216,6 +216,7 @@ def _fly(
     suites: list[str] | None = None,
     runner: Any = _fake_runner,
     jobs: int = 2,
+    in_process: bool = True,
 ) -> tuple[dict[str, Any], Path]:
     out = tmp_path / name
     report = run_readiness(
@@ -228,6 +229,7 @@ def _fly(
         instance_base=20,
         suites=suites,
         runner=runner,
+        in_process=in_process,
     )
     return report, out
 
@@ -638,7 +640,13 @@ def test_x16_worker_retry_matches_the_sweep(tmp_path: Path) -> None:
     plan = plan_from_obj(
         _plan_doc([_suite("retry-case", "hit", seeds=1, min_hits=1)])
     )
-    report, out = _fly(plan, tmp_path, runner=_retry_runner, jobs=1)
+    report, out = _fly(
+        plan,
+        tmp_path,
+        runner=_retry_runner,
+        jobs=1,
+        in_process=False,
+    )
     run_dir = out / "retry-case" / "S2" / str(probe_seeds("S2", 1)[0])
     assert (run_dir / "attempt.txt").read_text(encoding="utf-8") == "1"
     assert report["suites"][0]["verdict"] == "pass"

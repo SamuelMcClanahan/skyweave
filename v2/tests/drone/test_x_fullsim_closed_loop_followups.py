@@ -416,6 +416,7 @@ def _fly(
         sitl_paths=_sitl_paths(tmp_path),
         instance_base=20,
         runner=_fake_readiness_runner,
+        in_process=True,
     )
     return report, target
 

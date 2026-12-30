@@ -809,8 +809,13 @@ def run_readiness(
     instance_base: int,
     suites: Sequence[str] | None = None,
     runner: Callable[[RunSpec, PlantSpec], Any] | None = None,
+    in_process: bool = False,
 ) -> dict[str, Any]:
-    """Fly selected suites, judge them and write ``readiness.json`` and ``.md``."""
+    """Fly selected suites, judge them and write ``readiness.json`` and ``.md``.
+
+    ``in_process`` runs tasks sequentially in the calling process; production
+    and CLI calls retain the spawned worker pool.
+    """
     seed = _uint32(seed)
     if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
         raise ValueError(f"jobs must be an int >= 1, got {jobs!r}")
@@ -877,6 +882,7 @@ def run_readiness(
         jobs=jobs,
         instance_base=instance_base,
         runner=runner,
+        in_process=in_process,
     )
     order = {
         (task.case.name, task.scenario, task.seed): task.index for task in tasks
