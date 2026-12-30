@@ -12,6 +12,8 @@
     python -m skyweave2.drone.fullsim loop --scenario S2 --seed 1 --out DIR
                                                    the closed-loop scenarios on the
                                                    reference plant
+    python -m skyweave2.drone.fullsim loop --external --seed 1 --out DIR
+                                                   the closed loop against ``serve``
 
     python -m skyweave2.drone.fullsim sweep --plan FILE --seed 1 --out DIR
                                                    assumption sweep with probe seeds
@@ -40,6 +42,7 @@ from skyweave2.drone.fullsim.bridge import DEFAULT_PHYSICS_HZ, SimBridge, Simula
 from skyweave2.drone.fullsim.forces import Wind
 from skyweave2.drone.fullsim.model import VehicleModel, load_model
 from skyweave2.drone.fullsim.rigid_body import Plant, ReferencePlant
+from skyweave2.drone.fullsim.variation import Variation, apply_variation
 
 
 def _wind(args: argparse.Namespace) -> Wind:
@@ -47,6 +50,23 @@ def _wind(args: argparse.Namespace) -> Wind:
         mean_ned=tuple(args.wind_ned), gust_sigma=args.gust_sigma, gust_tau_s=args.gust_tau,
         seed=args.seed,
     )  # fmt: skip
+
+
+def _variation(args: argparse.Namespace) -> Variation:
+    return Variation(
+        mass=args.mass,
+        inertia=args.inertia,
+        thrust=args.thrust,
+        torque=args.torque,
+        motor_lag=args.motor_lag,
+        body_drag=args.body_drag,
+        rotor_drag=args.rotor_drag,
+        com_offset_m=tuple(args.com_offset),
+    )
+
+
+def _serve_model(args: argparse.Namespace) -> VehicleModel:
+    return apply_variation(load_model(args.vehicle), _variation(args))
 
 
 def _plant(args: argparse.Namespace, model: VehicleModel) -> tuple[Plant, Any]:
@@ -113,23 +133,14 @@ def _loop(args: argparse.Namespace) -> int:
     if args.out is None:
         raise SystemExit("loop needs --out DIR")
 
-    from skyweave2.drone.fullsim.loop import PlantSpec, Variation, run_fullsim
+    from skyweave2.drone.fullsim.loop import PlantSpec, run_fullsim
     from skyweave2.drone.harness.batch import plan_runs, plan_seeds, versions
     from skyweave2.drone.harness.scorecard import END_LANDED
     from skyweave2.drone.harness.seeds import SeedSet
     from skyweave2.drone.sitl import ensure_sitl
 
     try:
-        variation = Variation(
-            mass=args.mass,
-            inertia=args.inertia,
-            thrust=args.thrust,
-            torque=args.torque,
-            motor_lag=args.motor_lag,
-            body_drag=args.body_drag,
-            rotor_drag=args.rotor_drag,
-            com_offset_m=tuple(args.com_offset),
-        )
+        variation = _variation(args)
         seeds = {
             args.scenario: plan_seeds(
                 args.scenario, SeedSet.PROBE, [args.seed], 0
@@ -159,6 +170,7 @@ def _loop(args: argparse.Namespace) -> int:
             physics_hz=args.physics_hz,
             camera_fps=args.camera_fps,
             camera_latency_ms=args.camera_latency_ms,
+            external=args.external,
         ),
     )
     plant = json.loads(
@@ -219,7 +231,7 @@ def _sweep(args: argparse.Namespace) -> int:
     return 0 if all_runs_normal(Path(args.out) / "results.csv") else 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     from skyweave2.drone.guidance import LAWS
     from skyweave2.drone.harness.seeds import ALL_SCENARIOS
 
@@ -245,7 +257,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--law", choices=sorted(LAWS), default="pure_pursuit", help="loop: guidance law"
     )
-    p.add_argument("--plant", choices=("reference", "isaac"), default="reference")
+    p.add_argument(
+        "--plant", choices=("reference", "isaac"), default="reference",
+        help="serve or plant-check: physics plant",
+    )
     p.add_argument("--instance", type=int, default=None, help="SITL instance base")
     p.add_argument("--physics-hz", type=int, default=DEFAULT_PHYSICS_HZ)
     p.add_argument(
@@ -266,16 +281,21 @@ def main(argv: list[str] | None = None) -> int:
                    metavar=("N", "E", "D"), help="air velocity, m/s")  # fmt: skip
     p.add_argument("--gust-sigma", type=float, default=0.0, help="m/s per axis")
     p.add_argument("--gust-tau", type=float, default=2.0, help="gust correlation time, s")
-    p.add_argument("--mass", type=float, default=1.0, help="loop: mass scale (> 0)")
-    p.add_argument("--inertia", type=float, default=1.0, help="loop: inertia scale (> 0)")
-    p.add_argument("--thrust", type=float, default=1.0, help="loop: thrust scale (> 0)")
-    p.add_argument("--torque", type=float, default=1.0, help="loop: torque scale (> 0)")
+    p.add_argument("--mass", type=float, default=1.0, help="loop or serve: mass scale (> 0)")
+    p.add_argument("--inertia", type=float, default=1.0, help="loop or serve: inertia scale (> 0)")
+    p.add_argument("--thrust", type=float, default=1.0, help="loop or serve: thrust scale (> 0)")
+    p.add_argument("--torque", type=float, default=1.0, help="loop or serve: torque scale (> 0)")
     p.add_argument(
-        "--motor-lag", type=float, default=1.0, help="loop: motor time-constant scale (> 0)"
+        "--motor-lag",
+        type=float,
+        default=1.0,
+        help="loop or serve: motor time-constant scale (> 0)",
     )
-    p.add_argument("--body-drag", type=float, default=1.0, help="loop: body drag scale (> 0)")
     p.add_argument(
-        "--rotor-drag", type=float, default=1.0, help="loop: rotor drag scale (> 0)"
+        "--body-drag", type=float, default=1.0, help="loop or serve: body drag scale (> 0)"
+    )
+    p.add_argument(
+        "--rotor-drag", type=float, default=1.0, help="loop or serve: rotor drag scale (> 0)"
     )
     p.add_argument(
         "--com-offset",
@@ -283,9 +303,12 @@ def main(argv: list[str] | None = None) -> int:
         nargs=3,
         default=(0.0, 0.0, 0.0),
         metavar=("X", "Y", "Z"),
-        help="loop: body-frame CoM offset, m",
+        help="loop or serve: body-frame CoM offset, m",
     )
-    p.add_argument("--external", action="store_true", help="check: the bridge runs elsewhere")
+    p.add_argument(
+        "--external", action="store_true",
+        help="check or loop: use a running bridge on the same instance",
+    )
     p.add_argument("--no-land", action="store_true", help="check: end in the air (XF-8)")
     p.add_argument("--gui", action="store_true", help="isaac: show the window")
     args = p.parse_args(argv)
@@ -293,11 +316,23 @@ def main(argv: list[str] | None = None) -> int:
         args.speedup = 4.0 if args.command == "sweep" else 5.0
     if args.instance is None:
         args.instance = 20 if args.command == "sweep" else 0
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     if args.command == "loop":
         return _loop(args)
     if args.command == "sweep":
         return _sweep(args)
-    model = load_model(args.vehicle)
+    if args.command == "serve":
+        try:
+            model = _serve_model(args)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    else:
+        model = load_model(args.vehicle)
 
     if args.command == "check":
         from skyweave2.drone.fullsim import check
