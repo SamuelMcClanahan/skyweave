@@ -2,7 +2,7 @@
 
 Written 2026-12-27, brought up to date on 2026-12-28 after the first run on a
 GPU machine and the first two closed-loop sweeps, and on 2026-12-29 after the
-work of SIM-D22. It says where things stand and where to look. It decides nothing:
+work of SIM-D22 and of SIM-D23. It says where things stand and where to look. It decides nothing:
 decisions are the `SIM-D` rows in `DRONE_CONTRACTS_D0.md` section 11.7.
 
 ## State
@@ -30,6 +30,20 @@ Built on 2026-12-29 (SIM-D22) and flown the same day on the rented machine:
 | Sweep `camera_edge`, 250 runs | The commit comes before the balloon while the latency plus one frame period stays under about 600 ms. Past that the vehicle reaches the balloon before the commit (108 flights) | SIM-F53 |
 | Sweep `wind`, 125 runs | A wind from ahead loses the lock: 1, 4 and 5 of 5 flights fail at 3, 4 and 5 m/s. From the side and behind all pass. The forward camera looks down as the vehicle leans | SIM-F54 |
 | Sweep `camera_jitter`, 65 runs | A mean latency jitter of 100 ms already loses the lock in most flights at 30 frames a second; 300 ms fails 4 of 5 | SIM-F55 |
+
+Built on 2026-12-29 for the goal of SIM-D23 (one end-to-end hit with the detector
+and the errors in it), and flown on Samuel's Mac in the SITL container
+(`v2/docker/sitl/run.sh`; it works there, about 25 s for a box-camera flight):
+
+| Part | Result | Finding |
+| --- | --- | --- |
+| `loop --pictures painted` ([X14]) | The detector in the loop: painted pictures through `percepd` into the companion core, with a stand-in detector for red regions. First flight: a hit at 0.066 m, the balloon found in every frame where it is wholly in view | SIM-F56 |
+| `hit.json` | Did the vehicle's reference point enter the balloon's sphere, and was that after the commit | SIM-F56, XF-38 |
+| `--sitl-param`, `sitl:` grid names, `loop --fault` ([X15]) | ArduPilot's own sensor errors at launch, and faults that start in flight | SIM-F56, XF-39 |
+| `readiness` ([X16]) and `configs/fullsim_readiness_e1_touch.yaml` | 23 suites, 73 flights, 40 minutes on the Mac. `ready_in_sim` is false: 10 of 12 judged suites pass; bad frames lose 1 of 5 and the decoys fail with the stand-in detector | SIM-F57 |
+| `serve --pictures`, `loop --external --pictures rendered` ([X18]) | The picture service. Flown with its painted maker; the Isaac maker has not run | SIM-F56, XF-41 |
+| `loop --pictures painted --detector onnx` | percepd's ONNX detector (YOLOX-Tiny) in the loop, one flight: a hit at 0.09 m, the balloon found in 98 % of the frames | SIM-F58 |
+| The process rehearsal ([X17]) | Not built: the implementing model declined the brief. It waits for Samuel | SIM-F56 (7), XF-40 |
 
 To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 `setup-sitl.sh`, then `fetch-assets.sh` for the trees.
@@ -62,6 +76,14 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
    the wind from ahead with a camera fixed to the body (XF-34); a real detector in
    place of the red stand-in; and the loop on the pictures.
 
+9. From the readiness run (SIM-F57): the two failing suites (one bad-frames flight
+   that never commits; the decoys with the stand-in detector, XF-36), the poor
+   sensor set with which no flight began, and the barometer step that moves the pass
+   by 0.8 m (XF-39). None has a cause yet.
+10. On the rented machine, with Samuel's yes: the `isaac` picture maker of [X18]
+    ("GPU day" step 5 in the README), then the ONNX detector on rendered pictures.
+11. Waiting for Samuel: who builds the process rehearsal [X17], if anyone.
+
 | Part | File in `v2/src/skyweave2/drone/fullsim/` |
 | --- | --- |
 | Commands | `__main__.py` |
@@ -72,14 +94,17 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 | ArduPilot lock step | `bridge.py`, `json_backend.py` |
 | Closed loop on the simulator, sweep over assumptions | `loop.py`, `variation.py`, `sweep.py` |
 | Pictures through `percepd` | `percepd_feed.py` |
+| The detector in the loop, painted and rendered | `picture_camera.py`, `picture_painter.py`, `picture_service.py` |
+| Timed faults | `faults.py` |
+| The readiness run | `readiness.py`, plan in `v2/configs/fullsim_readiness_e1_touch.yaml` |
 
 ## Read first
 
 1. `CLAUDE.md`: the standing rules.
 2. `fullsim/README.md`: how the parts fit, the clauses, "GPU day", known gaps (`XF-`).
 3. `DRONE_CONTRACTS_D0.md` section 11.7: SIM-D10 and SIM-D13 to SIM-D19 (decisions);
-   SIM-F29 and SIM-F34 to SIM-F55 (what the code rests on, and the runs); SIM-D20 to
-   SIM-D22.
+   SIM-F29 and SIM-F34 to SIM-F58 (what the code rests on, and the runs); SIM-D20 to
+   SIM-D23.
 4. `ISAAC_SIM_SETUP_PLAN.md`: the longer plan. A proposal; it sanctions no work.
 
 ## Traps
@@ -91,6 +116,8 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 - Run one Isaac Sim at a time (SIM-F42). The SITL tests take instance 0 too, so do not
   run them next to `fly.sh`.
 - NVIDIA's models never go into this public repository: their licence bars it (SIM-F44).
+- The drone fast tier has a time budget of 30 s that is itself a test
+  (TESTING_DOCTRINE rule 6). It is near it: keep new fast tests small.
 - Tests that were failing before this work, on the Mac:
   `test_r3_vd9_recording_made_before_dw_replays_to_its_own_track_records`;
   `test_s11_s12_gate_worlds_and_e1_camera_output_are_unchanged` (depends on the
@@ -109,6 +136,7 @@ To set up a new machine, from a clone: `v2/docker/isaac/setup-host.sh`,
 ## Waiting on Samuel
 
 The Onshape assembly (centre of mass, drag areas), the held-out scenes, the
-detector's licence, decisions on clauses [X1] to [X13], the ranges of the first sweep and
-the values of the three new plans, and what to do about the late commit of SIM-F50,
-the jitter of SIM-F55 and the headwind of SIM-F54.
+detector's licence, decisions on clauses [X1] to [X18], the ranges of the first sweep and
+the values of the three new plans, what to do about the late commit of SIM-F50,
+the jitter of SIM-F55 and the headwind of SIM-F54, the suites and limits of the
+readiness plan (SIM-F57), and the process rehearsal ([X17]).
