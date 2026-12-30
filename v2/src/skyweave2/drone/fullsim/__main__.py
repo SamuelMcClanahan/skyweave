@@ -22,6 +22,9 @@
                                                    vehicle, scene, balloon and camera
                                                    in Isaac Sim; pictures and a report
 
+    python -m skyweave2.drone.fullsim percepd-check --seed 1 --out DIR
+                                                   simulator pictures through percepd
+
 ``serve`` and ``plant-check`` with ``--plant isaac``, and ``isaac-smoke``, run
 under Isaac Sim's Python. ``check`` runs under this repo's Python 3.10
 environment.
@@ -31,10 +34,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import traceback
 from collections.abc import Callable
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +131,97 @@ def _smoke(args: argparse.Namespace, model: VehicleModel) -> int:
         for problem in report["problems"]:
             print(f"FAIL: {problem}", file=sys.stderr)
         return 0 if report["passed"] else 1
+
+    return _run(app, job)
+
+
+def _percepd_check(args: argparse.Namespace, model: VehicleModel) -> int:
+    from skyweave2.drone import packets
+    from skyweave2.drone.fullsim.balloon import BalloonModel
+    from skyweave2.drone.fullsim.percepd_feed import (
+        RedBalloonBackend,
+        capture_frames,
+        judge,
+        paint_balloon,
+        run_frames,
+        summarize,
+    )
+    from skyweave2.drone.fullsim.scenes import SceneSpec
+    from skyweave2.drone.fullsim.world import ReferenceBalloonBody, World, sim_camera
+    from skyweave2.drone.percepd.detect import Backend, BackendError, DetectConfig
+
+    if args.out is None:
+        raise SystemExit("percepd-check needs --out DIR")
+    if not math.isfinite(args.seconds) or args.seconds < 0:
+        raise SystemExit("percepd-check needs finite --seconds >= 0")
+    place, _, light = args.scene.partition("/")
+    backend: Backend = RedBalloonBackend()
+    try:
+        spec = SceneSpec(place=place, light=light, seed=args.seed)
+        if args.backend == "onnx":
+            if args.model is None:
+                raise BackendError("--backend onnx needs --model PATH")
+            from skyweave2.drone.percepd.layouts import LAYOUTS
+            from skyweave2.drone.percepd.onnx_backend import OnnxBackend
+
+            backend = OnnxBackend(args.model, LAYOUTS["yolox"], DetectConfig(), threads=1)
+    except (ValueError, BackendError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    app = None
+    if args.plant == "isaac":
+        from skyweave2.drone.fullsim.isaac_plant import start_app
+
+        app = start_app(headless=not args.gui)
+
+    def job() -> int:
+        balloon = BalloonModel()
+        if app is None:
+            camera = sim_camera()
+            sim = Simulator(
+                model, ReferencePlant(model), physics_hz=args.physics_hz, wind=_wind(args)
+            )
+            world = World(
+                sim, balloon=ReferenceBalloonBody(balloon, pos_ned=(1.0, 0.0, -6.0)),
+                camera=camera, render_truth=partial(paint_balloon, camera), seed=args.seed,
+            )  # fmt: skip
+        else:
+            from skyweave2.drone.fullsim.isaac_world import build_world
+
+            world = build_world(
+                app, model, spec, physics_hz=args.physics_hz, balloon=balloon,
+                wind=_wind(args), seed=args.seed,
+            )  # fmt: skip
+        steps = round(args.seconds * world.sim.physics_hz)
+        expected = steps // world.frame_every
+        rows, detections = run_frames(capture_frames(world, steps), backend)
+        problems = judge(rows)
+        if len(rows) != expected:
+            problems.append(f"{len(rows)} frames, {expected} expected")
+        summary = {
+            "plant": args.plant,
+            "scene": args.scene,
+            "backend": args.backend,
+            "seed": args.seed,
+            "seconds": args.seconds,
+            "frames_expected": expected,
+            "packets": len(detections),
+            "limits_status": "Provisional",
+            "passed": not problems,
+            **summarize(rows),
+        }
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        report = {"summary": summary, "problems": problems, "rows": [asdict(row) for row in rows]}
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        with (out / "detections.jsonl").open("wb") as stream:
+            for packet in detections:
+                stream.write(packets.encode(packet) + b"\n")
+        print(json.dumps(summary, indent=1, sort_keys=True))
+        for problem in problems:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1 if problems else 0
 
     return _run(app, job)
 
@@ -239,18 +336,21 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
     p = argparse.ArgumentParser(prog="python -m skyweave2.drone.fullsim")
     p.add_argument(
-        "command", choices=("check", "serve", "plant-check", "isaac-smoke", "loop", "sweep")
+        "command",
+        choices=("check", "serve", "plant-check", "isaac-smoke", "percepd-check", "loop", "sweep"),
     )
-    p.add_argument("--scene", default="field/overcast", help="isaac-smoke: place/light")
+    p.add_argument("--scene", default="field/overcast", help="camera checks: place/light")
     p.add_argument(
-        "--out", default=None, help="isaac-smoke, loop or sweep: output directory"
+        "--out", default=None, help="camera checks, loop or sweep: output directory"
     )
+    p.add_argument("--backend", choices=("red", "onnx"), default="red", help="percepd-check")
+    p.add_argument("--model", type=Path, help="percepd-check: YOLOX ONNX model path")
     p.add_argument("--plan", default=None, metavar="FILE", help="sweep: plan YAML")
     p.add_argument("--list", action="store_true", help="sweep: print cases as JSON")
     p.add_argument("--jobs", type=int, default=4, help="sweep: parallel SITL workers")
     p.add_argument("--assets", default=None, metavar="DIR",
                    help="isaac-smoke: NVIDIA's models (docker/isaac/fetch-assets.sh)")  # fmt: skip
-    p.add_argument("--seconds", type=float, default=2.0, help="isaac-smoke: simulated time")
+    p.add_argument("--seconds", type=float, default=2.0, help="camera checks: simulated time")
     p.add_argument("--pwm", type=int, default=1000, help="isaac-smoke: all motors")
     p.add_argument("--vehicle", default="cone_x", help="packaged vehicle name or a YAML path")
     p.add_argument(
@@ -370,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "isaac-smoke":
         return _smoke(args, model)
+    if args.command == "percepd-check":
+        return _percepd_check(args, model)
 
     plant, app = _plant(args, model)
 
